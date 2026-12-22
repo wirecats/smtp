@@ -63,7 +63,9 @@ There are also lower-level methods: `MailFrom`, `RcptTo`, `Data`, `Send`,
 ### Codecs
 
 `Encoder` and `Decoder` are the codec contexts. Their zero values are ready for
-use; one-shot command/reply/message methods are stateless, while `EncodeData` /
+use; `NewEncoder()` and `NewDecoder()` are optional constructors returning
+ready-to-use pointers. One-shot command/reply/message methods are stateless,
+while `EncodeData` /
 `DecodeData` use the object's incremental DATA state (call `Reset` to start a
 new DATA stream). DTO types (`Command`, `Parameter`, `Reply`, `ReplyLine`,
 `Message`, `Header`) are plain data structs without methods.
@@ -79,6 +81,13 @@ new DATA stream). DTO types (`Command`, `Parameter`, `Reply`, `ReplyLine`,
 | `(*Encoder).ValidateMessage(*Message) error`                                           | Validate message envelope/subject/headers.                            |
 | `(*Encoder).ValidateHeaderName(string) error`                                          | Validate an RFC 5322 header name.                                     |
 | `(*Encoder).ValidateHeaderValue(string) error`                                         | Validate a header/envelope value against CR/LF injection.             |
+| `(*Encoder).ValidateDomain(string) error`                                              | Validate an RFC 5321 domain or address-literal.                       |
+| `(*Encoder).ValidateAddressLiteral(string) error`                                      | Validate an RFC 5321 address-literal with surrounding `[...]`.        |
+| `(*Encoder).ValidateMailbox(string) error`                                             | Validate an RFC 5321 mailbox without surrounding angle brackets.      |
+| `(*Encoder).ValidateCommandArgument(string) error`                                     | Validate printable ASCII command argument text.                       |
+| `(*Encoder).ValidateReplyText(string) error`                                           | Validate printable ASCII SMTP reply text.                             |
+| `(*Encoder).ValidateBDATArgument(string) error`                                        | Validate a `BDAT` chunk-size argument (with optional `LAST`).         |
+| `(*Encoder).ValidateReplyCode(int) error`                                              | Validate a 2xx-5xx SMTP reply code.                                   |
 | `(*Encoder).EncodeData(dst, src, final) (consumed, written int, done bool, err error)` | Incremental DATA encode with dot-stuffing and terminator.             |
 | `(*Decoder).DecodeCommand(src, *Command, []Parameter) (int, error)`                    | Decode one command line; `len(params)` bounds parameter descriptors.  |
 | `(*Decoder).DecodeReply(src, *Reply, []ReplyLine) (int, error)`                        | Decode one reply; `len(lines)` bounds physical lines.                 |
@@ -159,8 +168,10 @@ memory. Core codecs still treat mail data as opaque bytes.
 
 `NewServer(cfg ...ServerConfig) *Server`
 
-`ServerConfig`: `Hostname`, `Timeout` (default 2m), `MaxMessageSize` (default
-1 MiB; negative disables SIZE), `MaxRecipients` (default 100), `Handler`.
+`ServerConfig`: `Hostname` (default `"localhost"`; empty, >255 octets, or invalid
+domain/address-literal values also fall back to `"localhost"`), `Timeout`
+(default 2m), `MaxMessageSize` (default 1 MiB; negative disables SIZE),
+`MaxRecipients` (default 100), `Handler`.
 
 `Serve(ctx, ln)`, `ListenAndServe(ctx, addr)`, `ServeConn(ctx, conn)`.
 
@@ -217,8 +228,35 @@ Tested with `go1.27.0`, `linux/amd64`, AMD Ryzen 7 9800X3D:
 - `go test ./...`, `go test -race ./...`, `make lint` — pass (`0 issues`).
 - Core allocation tests: exactly **0 allocs** for encode/decode/reset, fragmented,
   malformed, insufficient-capacity, and descriptor-exhaustion paths.
-- All 20 core benchmarks: **0 B/op, 0 allocs/op** (representative results:
-  encode command ~46 ns, decode command ~98 ns, encode/decode reply ~10–62 ns,
-  DATA 4 KiB encode/decode ~3.4–3.7 µs).
+- All 20 core benchmarks: **0 B/op, 0 allocs/op**.
 - Fuzzing (30s each): `FuzzDecodeCommand`, `FuzzDecodeReply`, `FuzzDecodeData`
   pass; round-trip fuzz targets pass.
+
+### Benchmark results
+
+Command: `go test -run '^$' -bench . -benchmem .` (2026-12-22, `GOMAXPROCS=16`).
+
+| Benchmark                                       | ns/op |    MB/s | B/op | allocs/op |
+|-------------------------------------------------|------:|--------:|-----:|----------:|
+| `BenchmarkEncodeCommandMail`                    | 54.65 | 1171.03 |    0 |         0 |
+| `BenchmarkEncodeCommandNearLimit`               | 287.5 | 1780.89 |    0 |         0 |
+| `BenchmarkDecodeCommandMail`                    | 102.9 |  699.76 |    0 |         0 |
+| `BenchmarkDecodeCommandNearLimit`               | 414.9 | 1234.14 |    0 |         0 |
+| `BenchmarkDecodeCommandMalformed`               | 22.07 |  996.69 |    0 |         0 |
+| `BenchmarkDecodeCommandInsufficientDescriptors` | 44.99 |  644.63 |    0 |         0 |
+| `BenchmarkEncodeReplySingle`                    | 10.79 | 1111.79 |    0 |         0 |
+| `BenchmarkDecodeReplySingle`                    | 17.25 |  811.62 |    0 |         0 |
+| `BenchmarkEncodeReplyMultiline`                 | 42.82 | 1307.71 |    0 |         0 |
+| `BenchmarkDecodeReplyMultiline`                 | 61.26 | 1012.05 |    0 |         0 |
+| `BenchmarkDecodeReplyMalformed`                 | 32.59 |  889.82 |    0 |         0 |
+| `BenchmarkDecodeReplyInsufficientDescriptors`   | 27.00 |  777.68 |    0 |         0 |
+| `BenchmarkEncodeData`                           |  3567 | 1159.92 |    0 |         0 |
+| `BenchmarkDecodeData`                           |  3538 | 1171.11 |    0 |         0 |
+| `BenchmarkDecodeDataFragmented`                 | 45.53 |  461.21 |    0 |         0 |
+| `BenchmarkEncodeDataFragmented`                 | 43.28 |  392.83 |    0 |         0 |
+| `BenchmarkEncodeDataInsufficientCapacity`       | 1.884 |       — |    0 |         0 |
+| `BenchmarkDecodeDataMalformed`                  | 5.217 | 1725.22 |    0 |         0 |
+| `BenchmarkDecodeDataInsufficientCapacity`       | 1.759 | 5684.11 |    0 |         0 |
+| `BenchmarkReuseCommand`                         | 110.9 |  441.93 |    0 |         0 |
+
+Total run time: `23.772s`.

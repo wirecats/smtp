@@ -24,6 +24,12 @@ type Encoder struct {
 	lineLen   int
 }
 
+// NewEncoder returns a ready-to-use Encoder. Its zero value is also ready for
+// use.
+func NewEncoder() *Encoder {
+	return &Encoder{}
+}
+
 // lowerEq compares b with an uppercase ASCII literal, ignoring ASCII case.
 func (*Encoder) lowerEq(b []byte, upper string) bool {
 	if len(b) != len(upper) {
@@ -129,7 +135,7 @@ func (*Encoder) validCode(code int) bool {
 	return true
 }
 
-func (*Encoder) validateReplyText(b []byte) error {
+func (*Encoder) validateReplyTextBytes(b []byte) error {
 	for _, x := range b {
 		if x >= 0x80 {
 			return ErrUnsupported
@@ -151,7 +157,7 @@ func (*Encoder) validateReplyText(b []byte) error {
 	return nil
 }
 
-func (e *Encoder) validateAddressLiteral(inner []byte) error {
+func (e *Encoder) validateAddressLiteralBytes(inner []byte) error {
 	if len(inner) == 0 {
 		return ErrInvalidSyntax
 	}
@@ -296,8 +302,8 @@ func (e *Encoder) validateAddressLiteral(inner []byte) error {
 	return nil
 }
 
-// validateDomain validates an RFC 5321 Domain or address-literal.
-func (e *Encoder) validateDomain(d []byte) error {
+// validateDomainBytes validates an RFC 5321 Domain or address-literal.
+func (e *Encoder) validateDomainBytes(d []byte) error {
 	if len(d) == 0 {
 		return ErrInvalidSyntax
 	}
@@ -311,7 +317,7 @@ func (e *Encoder) validateDomain(d []byte) error {
 			return ErrInvalidSyntax
 		}
 
-		return e.validateAddressLiteral(d[1 : len(d)-1])
+		return e.validateAddressLiteralBytes(d[1 : len(d)-1])
 	}
 
 	labelStart := 0
@@ -353,9 +359,9 @@ func (e *Encoder) validateDomain(d []byte) error {
 	return nil
 }
 
-// validateMailbox validates an RFC 5321 Mailbox without surrounding angle
+// validateMailboxBytes validates an RFC 5321 Mailbox without surrounding angle
 // brackets.
-func (e *Encoder) validateMailbox(mb []byte) error {
+func (e *Encoder) validateMailboxBytes(mb []byte) error {
 	if len(mb) == 0 {
 		return ErrInvalidSyntax
 	}
@@ -451,10 +457,10 @@ func (e *Encoder) validateMailbox(mb []byte) error {
 		}
 	}
 
-	return e.validateDomain(domain)
+	return e.validateDomainBytes(domain)
 }
 
-func (e *Encoder) validateBDATArgument(arg []byte) error {
+func (e *Encoder) validateBDATArgumentBytes(arg []byte) error {
 	pos := 0
 	digits := 0
 
@@ -619,6 +625,59 @@ func (*Encoder) ValidateHeaderValue(value string) error {
 	return nil
 }
 
+// ValidateDomain reports whether domain is a valid RFC 5321 Domain or
+// address-literal. It returns ErrInvalidSyntax, ErrLimitExceeded, or
+// ErrUnsupported on failure.
+func (e *Encoder) ValidateDomain(domain string) error {
+	return e.validateDomainBytes([]byte(domain))
+}
+
+// ValidateMailbox reports whether mailbox is a valid RFC 5321 Mailbox without
+// surrounding angle brackets. It returns ErrInvalidSyntax, ErrLimitExceeded, or
+// ErrUnsupported on failure.
+func (e *Encoder) ValidateMailbox(mailbox string) error {
+	return e.validateMailboxBytes([]byte(mailbox))
+}
+
+// ValidateAddressLiteral reports whether literal is a valid RFC 5321
+// address-literal including its surrounding square brackets.
+func (e *Encoder) ValidateAddressLiteral(literal string) error {
+	if len(literal) < 2 || literal[0] != '[' || literal[len(literal)-1] != ']' {
+		return ErrInvalidSyntax
+	}
+
+	return e.validateAddressLiteralBytes([]byte(literal[1 : len(literal)-1]))
+}
+
+// ValidateCommandArgument reports whether argument is safe printable ASCII
+// text for an SMTP command argument. It rejects non-ASCII bytes, CR/LF,
+// control characters (except tab), and a leading space.
+func (e *Encoder) ValidateCommandArgument(argument string) error {
+	return e.validateText([]byte(argument))
+}
+
+// ValidateReplyText reports whether text is valid SMTP reply text. It rejects
+// non-ASCII bytes, CR/LF, and control characters (except tab).
+func (e *Encoder) ValidateReplyText(text string) error {
+	return e.validateReplyTextBytes([]byte(text))
+}
+
+// ValidateBDATArgument reports whether argument is a valid BDAT argument:
+// a 1-20 digit chunk size, optionally followed by a space and LAST
+// (case-insensitive).
+func (e *Encoder) ValidateBDATArgument(argument string) error {
+	return e.validateBDATArgumentBytes([]byte(argument))
+}
+
+// ValidateReplyCode reports whether code is a valid 2xx-5xx SMTP reply code.
+func (e *Encoder) ValidateReplyCode(code int) error {
+	if !e.validCode(code) {
+		return ErrInvalidSyntax
+	}
+
+	return nil
+}
+
 // ValidateMessage validates the message envelope fields, subject, and headers.
 // It rejects CR/LF injection and invalid header names with ErrInvalidSyntax.
 func (e *Encoder) ValidateMessage(m *Message) error {
@@ -684,7 +743,7 @@ func (e *Encoder) CommandLength(c *Command) (int, error) {
 			return 0, ErrInvalidSyntax
 		}
 
-		if err := e.validateDomain(c.Argument); err != nil {
+		if err := e.validateDomainBytes(c.Argument); err != nil {
 			return 0, err
 		}
 
@@ -693,7 +752,7 @@ func (e *Encoder) CommandLength(c *Command) (int, error) {
 	case e.commandIs(c.Command, MAIL[:]), e.commandIs(c.Command, RCPT[:]):
 		if e.commandIs(c.Command, MAIL[:]) {
 			if len(c.Path) > 0 {
-				if err := e.validateMailbox(c.Path); err != nil {
+				if err := e.validateMailboxBytes(c.Path); err != nil {
 					return 0, err
 				}
 			}
@@ -704,7 +763,7 @@ func (e *Encoder) CommandLength(c *Command) (int, error) {
 				return 0, ErrInvalidSyntax
 			}
 
-			if err := e.validateMailbox(c.Path); err != nil {
+			if err := e.validateMailboxBytes(c.Path); err != nil {
 				return 0, err
 			}
 
@@ -776,7 +835,7 @@ func (e *Encoder) CommandLength(c *Command) (int, error) {
 			return 0, ErrInvalidSyntax
 		}
 
-		if err := e.validateBDATArgument(c.Argument); err != nil {
+		if err := e.validateBDATArgumentBytes(c.Argument); err != nil {
 			return 0, err
 		}
 
@@ -827,7 +886,7 @@ func (e *Encoder) ReplyLength(r *Reply) (int, error) {
 	}
 
 	if len(r.Lines) == 0 {
-		if err := e.validateReplyText(r.Text); err != nil {
+		if err := e.validateReplyTextBytes(r.Text); err != nil {
 			return 0, err
 		}
 
@@ -841,7 +900,7 @@ func (e *Encoder) ReplyLength(r *Reply) (int, error) {
 	total := 0
 	for i := range r.Lines {
 		text := r.Lines[i].Text
-		if err := e.validateReplyText(text); err != nil {
+		if err := e.validateReplyTextBytes(text); err != nil {
 			return 0, err
 		}
 

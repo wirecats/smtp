@@ -57,7 +57,8 @@ type HandlerFunc func(ctx context.Context, env Envelope, data io.Reader) error
 // up to 100 recipients per transaction.
 type ServerConfig struct {
 	// Hostname is used in the greeting and EHLO/HELO replies. Defaults to
-	// "localhost".
+	// "localhost". Values that are empty, longer than 255 octets, or not a
+	// valid domain/address-literal also fall back to "localhost".
 	Hostname string
 
 	// Timeout is applied as a network deadline before each read and write.
@@ -145,6 +146,10 @@ func NewServer(cfg ...ServerConfig) *Server {
 	}
 
 	if c.Hostname == "" {
+		c.Hostname = "localhost"
+	}
+
+	if err := NewEncoder().ValidateDomain(c.Hostname); err != nil {
 		c.Hostname = "localhost"
 	}
 

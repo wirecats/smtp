@@ -346,3 +346,16 @@ func TestDecoderZeroDestinationProgress(t *testing.T) {
 		t.Fatalf("finish: (%d, %d, %v, %v, %q)", consumed, written, done, err, dst[:1])
 	}
 }
+
+func TestNewDecoder(t *testing.T) {
+	dec := NewDecoder()
+	if dec == nil {
+		t.Fatal("NewDecoder returned nil")
+	}
+
+	var cmd Command
+	consumed, err := dec.DecodeCommand([]byte("NOOP\r\n"), &cmd, nil)
+	if err != nil || consumed != len("NOOP\r\n") {
+		t.Fatalf("DecodeCommand = (%d, %v)", consumed, err)
+	}
+}

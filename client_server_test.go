@@ -508,6 +508,84 @@ func TestLibraryServerEarlyHandlerAndTrailingData(t *testing.T) {
 	}
 }
 
+func TestLibraryServerHostnameValidation(t *testing.T) {
+	maxHostname := strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." +
+		strings.Repeat("c", 63) + "." + strings.Repeat("d", 63)
+
+	cases := []struct {
+		name     string
+		hostname string
+		want     string
+	}{
+		{"empty", "", "localhost"},
+		{"too long", strings.Repeat("a", 600), "localhost"},
+		{"header injection", "bad\r\n250 injected", "localhost"},
+		{"space", "bad host", "localhost"},
+		{"non ascii", "почта.рф", "localhost"},
+		{"empty label", "bad..host", "localhost"},
+		{"long label", strings.Repeat("a", 64) + ".test", "localhost"},
+		{"max valid length", maxHostname, maxHostname},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			serverConn, clientConn := net.Pipe()
+			t.Cleanup(func() {
+				closeTestConn(t, serverConn)
+				closeTestConn(t, clientConn)
+			})
+
+			srv := smtp.NewServer(smtp.ServerConfig{
+				Hostname:       tc.hostname,
+				Timeout:        2 * time.Second,
+				MaxMessageSize: 1<<62 - 1,
+			})
+			runner := &serveConnRunner{
+				srv:  srv,
+				conn: serverConn,
+				done: make(chan error, 1),
+			}
+			go runner.run(context.Background())
+
+			c := smtp.NewClient(clientConn, smtp.ClientConfig{Timeout: 2 * time.Second})
+			if err := c.ReadGreeting(); err != nil {
+				t.Fatalf("ReadGreeting: %v", err)
+			}
+
+			reply := c.LastReply()
+			if reply.Code != 220 || len(reply.Lines) != 1 || string(reply.Lines[0].Text) != tc.want+" ESMTP ready" {
+				t.Fatalf("greeting = %d lines=%d", reply.Code, len(reply.Lines))
+			}
+
+			if err := c.Ehlo("client.test"); err != nil {
+				t.Fatalf("Ehlo: %v", err)
+			}
+
+			reply = c.LastReply()
+			if reply.Code != 250 || len(reply.Lines) < 3 || string(reply.Lines[0].Text) != tc.want {
+				t.Fatalf("EHLO reply = %d lines=%d", reply.Code, len(reply.Lines))
+			}
+
+			if err := c.Helo("client.test"); err != nil {
+				t.Fatalf("Helo: %v", err)
+			}
+
+			reply = c.LastReply()
+			if reply.Code != 250 || len(reply.Lines) != 1 || string(reply.Lines[0].Text) != tc.want {
+				t.Fatalf("HELO reply = %d lines=%d", reply.Code, len(reply.Lines))
+			}
+
+			if err := c.Quit(); err != nil {
+				t.Fatalf("Quit: %v", err)
+			}
+
+			if err := waitRunnerDone(t, runner.done); err != nil {
+				t.Fatalf("ServeConn: %v", err)
+			}
+		})
+	}
+}
+
 func TestLibraryServerServeContextAndArgs(t *testing.T) {
 	if err := smtp.NewServer().Serve(context.Background(), nil); !errors.Is(err, smtp.ErrInvalidArgument) {
 		t.Fatalf("Serve nil listener err = %v", err)

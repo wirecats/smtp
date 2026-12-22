@@ -11,6 +11,12 @@ type Decoder struct {
 	lineLen int
 }
 
+// NewDecoder returns a ready-to-use Decoder. Its zero value is also ready for
+// use.
+func NewDecoder() *Decoder {
+	return &Decoder{}
+}
+
 // parseParams parses space-separated ESMTP parameters into the supplied
 // descriptor slice and assigns the result to c.Params.
 func (d *Decoder) parseParams(cmd *Command, rest []byte, params []Parameter) error {
@@ -182,7 +188,7 @@ func (d *Decoder) parseEnvelope(cmd *Command, arg []byte, prefix string, allowNu
 			return ErrInvalidSyntax
 		}
 	} else {
-		if err := d.encoder.validateMailbox(inner); err != nil {
+		if err := d.encoder.validateMailboxBytes(inner); err != nil {
 			return err
 		}
 	}
@@ -471,7 +477,7 @@ func (d *Decoder) DecodeCommand(src []byte, dst *Command, params []Parameter) (i
 			break
 		}
 
-		err = d.encoder.validateDomain(arg)
+		err = d.encoder.validateDomainBytes(arg)
 		if err == nil {
 			dst.Argument = arg
 		}
@@ -534,7 +540,7 @@ func (d *Decoder) DecodeCommand(src []byte, dst *Command, params []Parameter) (i
 			break
 		}
 
-		err = d.encoder.validateBDATArgument(arg)
+		err = d.encoder.validateBDATArgumentBytes(arg)
 		if err == nil {
 			dst.Argument = arg
 		}
@@ -667,7 +673,7 @@ func (d *Decoder) DecodeReply(src []byte, dst *Reply, lines []ReplyLine) (int, e
 		}
 
 		text := line[4:]
-		if err = d.encoder.validateReplyText(text); err != nil {
+		if err = d.encoder.validateReplyTextBytes(text); err != nil {
 			break
 		}
 

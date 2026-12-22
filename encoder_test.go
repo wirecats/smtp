@@ -3,6 +3,7 @@ package smtp
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -259,5 +260,172 @@ func TestReplyLength(t *testing.T) {
 	_, err = testEncoder.ReplyLength(nil)
 	if !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("testEncoder.ReplyLength(nil) err = %v", err)
+	}
+}
+
+func TestNewEncoder(t *testing.T) {
+	enc := NewEncoder()
+	if enc == nil {
+		t.Fatal("NewEncoder returned nil")
+	}
+
+	cmd := Command{Command: MAIL[:], Path: []byte("sender@example.com")}
+	dst := make([]byte, MaxCommandLine)
+	n, err := enc.EncodeCommand(dst, &cmd)
+	if err != nil || n == 0 {
+		t.Fatalf("EncodeCommand = (%d, %v)", n, err)
+	}
+}
+
+func TestValidateDomainAndMailbox(t *testing.T) {
+	enc := NewEncoder()
+
+	domainCases := []struct {
+		name    string
+		domain  string
+		wantErr error
+	}{
+		{"hostname", "mx.example.com", nil},
+		{"single label", "localhost", nil},
+		{"ipv4 literal", "[127.0.0.1]", nil},
+		{"ipv6 literal", "[IPv6:::1]", nil},
+		{"empty", "", ErrInvalidSyntax},
+		{"empty label", "bad..example", ErrInvalidSyntax},
+		{"leading hyphen", "-bad.example", ErrInvalidSyntax},
+		{"too long", strings.Repeat("a", 256), ErrLimitExceeded},
+		{"non ascii", "почта.рф", ErrUnsupported},
+	}
+
+	for _, tc := range domainCases {
+		t.Run("domain/"+tc.name, func(t *testing.T) {
+			if err := enc.ValidateDomain(tc.domain); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("ValidateDomain(%q) = %v, want %v", tc.domain, err, tc.wantErr)
+			}
+		})
+	}
+
+	mailboxCases := []struct {
+		name    string
+		mailbox string
+		wantErr error
+	}{
+		{"plain", "user@example.com", nil},
+		{"quoted local", `"user name"@example.com`, nil},
+		{"ip literal", "user@[127.0.0.1]", nil},
+		{"empty", "", ErrInvalidSyntax},
+		{"no domain", "user", ErrInvalidSyntax},
+		{"missing domain", "user@", ErrInvalidSyntax},
+		{"missing local", "@example.com", ErrInvalidSyntax},
+		{"local too long", strings.Repeat("a", 65) + "@example.com", ErrLimitExceeded},
+		{"non ascii", "пользователь@example.com", ErrUnsupported},
+	}
+
+	for _, tc := range mailboxCases {
+		t.Run("mailbox/"+tc.name, func(t *testing.T) {
+			if err := enc.ValidateMailbox(tc.mailbox); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("ValidateMailbox(%q) = %v, want %v", tc.mailbox, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestValidateProtocolValues(t *testing.T) {
+	enc := NewEncoder()
+
+	literalCases := []struct {
+		name    string
+		literal string
+		wantErr error
+	}{
+		{"ipv4", "[127.0.0.1]", nil},
+		{"ipv6", "[IPv6:::1]", nil},
+		{"general", "[tag:value]", nil},
+		{"missing brackets", "127.0.0.1", ErrInvalidSyntax},
+		{"unmatched", "[127.0.0.1", ErrInvalidSyntax},
+		{"empty", "[]", ErrInvalidSyntax},
+		{"bad ipv4", "[127.0.0.999]", ErrInvalidSyntax},
+		{"non ascii", "[127.0.0.1тест]", ErrUnsupported},
+	}
+
+	for _, tc := range literalCases {
+		t.Run("literal/"+tc.name, func(t *testing.T) {
+			if err := enc.ValidateAddressLiteral(tc.literal); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("ValidateAddressLiteral(%q) = %v, want %v", tc.literal, err, tc.wantErr)
+			}
+		})
+	}
+
+	argumentCases := []struct {
+		name    string
+		value   string
+		wantErr error
+	}{
+		{"empty", "", nil},
+		{"text", "user@example.com", nil},
+		{"tab", "a\tb", nil},
+		{"leading space", " value", ErrInvalidSyntax},
+		{"crlf", "a\r\nb", ErrInvalidSyntax},
+		{"control", "a\x01b", ErrInvalidSyntax},
+		{"non ascii", "тест", ErrUnsupported},
+	}
+
+	for _, tc := range argumentCases {
+		t.Run("argument/"+tc.name, func(t *testing.T) {
+			if err := enc.ValidateCommandArgument(tc.value); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("ValidateCommandArgument(%q) = %v, want %v", tc.value, err, tc.wantErr)
+			}
+		})
+
+		t.Run("reply/"+tc.name, func(t *testing.T) {
+			want := tc.wantErr
+			if tc.name == "leading space" {
+				want = nil
+			}
+
+			if err := enc.ValidateReplyText(tc.value); !errors.Is(err, want) {
+				t.Fatalf("ValidateReplyText(%q) = %v, want %v", tc.value, err, want)
+			}
+		})
+	}
+
+	bdatCases := []struct {
+		name    string
+		arg     string
+		wantErr error
+	}{
+		{"size", "1024", nil},
+		{"last", "1024 LAST", nil},
+		{"lower last", "0 last", nil},
+		{"empty", "", ErrInvalidSyntax},
+		{"no digits", "LAST", ErrInvalidSyntax},
+		{"too many digits", strings.Repeat("1", 21), ErrInvalidSyntax},
+		{"bad suffix", "10 FIRST", ErrInvalidSyntax},
+	}
+
+	for _, tc := range bdatCases {
+		t.Run("bdat/"+tc.name, func(t *testing.T) {
+			if err := enc.ValidateBDATArgument(tc.arg); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("ValidateBDATArgument(%q) = %v, want %v", tc.arg, err, tc.wantErr)
+			}
+		})
+	}
+
+	codeCases := []struct {
+		code    int
+		wantErr error
+	}{
+		{200, nil},
+		{250, nil},
+		{354, nil},
+		{554, nil},
+		{199, ErrInvalidSyntax},
+		{600, ErrInvalidSyntax},
+		{260, ErrInvalidSyntax},
+	}
+
+	for _, tc := range codeCases {
+		if err := enc.ValidateReplyCode(tc.code); !errors.Is(err, tc.wantErr) {
+			t.Fatalf("ValidateReplyCode(%d) = %v, want %v", tc.code, err, tc.wantErr)
+		}
 	}
 }
