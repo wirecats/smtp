@@ -21,17 +21,16 @@ use; `NewEncoder()` and `NewDecoder()` are optional constructors returning
 ready-to-use pointers. `NewEncoder(WithSMTPUTF8(true))` /
 `NewDecoder(WithSMTPUTF8(true))` enable RFC 6531 UTF-8 validation for envelope
 paths and message header values (disabled by default; ASCII only, non-ASCII
-returns `ErrUnsupported`). One-shot command/reply/message methods are stateless,
-while `EncodeData` /
-`DecodeData` use the object's incremental DATA state (call `Reset` to start a
-new DATA stream). DTO types (`Command`, `Parameter`, `Reply`, `ReplyLine`,
+returns `ErrUnsupported`). One-shot command/reply/message methods keep no
+incremental state between calls (only the codec configuration such as
+`WithSMTPUTF8`), while `EncodeData` / `DecodeData` use the object's incremental
+DATA state (call `Reset` to start a new DATA stream). DTO types (`Command`, `Parameter`, `Reply`, `ReplyLine`,
 `Message`, `Header`) are plain data structs without methods.
-
 
 ### Encode a command
 
 ```go
-var enc smtp.Encoder
+enc := smtp.NewEncoder()
 wire := make([]byte, smtp.MaxCommandLine)
 cmd := smtp.Command{
     Command: smtp.MAIL[:],
@@ -56,7 +55,7 @@ and messages (`MessageLength` then `EncodeMessage`).
 ### Decode a command
 
 ```go
-var dec smtp.Decoder
+dec := smtp.NewDecoder()
 var cmd smtp.Command
 params := make([]smtp.Parameter, 8)
 
@@ -81,7 +80,8 @@ bytes to your buffer and retry on `ErrIncomplete` (consumed is zero).
 ```go
 var reply smtp.Reply
 lines := make([]smtp.ReplyLine, 16)
-consumed, err := dec.DecodeReply(src, &reply, lines)
+replySrc := []byte("250 2.0.0 OK\r\n")
+consumed, err := dec.DecodeReply(replySrc, &reply, lines)
 // reply.Code is the first code; reply.Lines are physical lines (views into src)
 // Encode a reply:
 dst := make([]byte, smtp.MaxReplyLine)
@@ -91,7 +91,7 @@ n, err := enc.EncodeReply(dst, &smtp.Reply{Code: 250, Text: []byte("2.0.0 OK")})
 ### Streaming DATA
 
 ```go
-var enc smtp.Encoder
+enc := smtp.NewEncoder()
 dst := make([]byte, 4096)
 consumed, written, done, err := enc.EncodeData(dst, srcChunk, false)
 // dot-stuffing is applied; handle ErrBufferTooSmall using consumed/written
@@ -102,14 +102,14 @@ _, written, done, err = enc.EncodeData(dst, nil, true)
 `DecodeData` is the inverse incremental state machine:
 
 ```go
-var dec smtp.Decoder
+dec := smtp.NewDecoder()
 consumed, written, done, err := dec.DecodeData(outChunk, wireChunk)
 ```
 
 It dot-unstuffs DATA, detects the terminating `.CRLF` line, and returns `done`
 without consuming bytes after the terminator. Both streaming codecs keep state
-inside the `Encoder`/`Decoder`; call `Reset()` (or `Reset` after an error) before
-starting a new DATA stream. Zero values are ready to use, so `NewEncoder()` /
+inside the `Encoder`/`Decoder`; call `Reset()` after finishing or after an error
+before starting a new DATA stream. Zero values are ready to use, so `NewEncoder()` /
 `NewDecoder()` are optional; pass `WithSMTPUTF8(true)` to enable RFC 6531 UTF-8
 validation for envelope paths and message headers.
 
@@ -143,11 +143,13 @@ decode it is a view into `src` with the original case preserved. Encoding
 validates that the command word is alphabetic and emits it in uppercase.
 Unknown commands are represented directly by their `Command` bytes without an
 enum or classification step. Recognized command words are exported as
-read-only fixed-size byte arrays (use `EHLO[:]` for a `[]byte` view):
+fixed-size byte arrays for convenience (use `EHLO[:]` for a `[]byte` view):
 `EHLO`, `HELO`, `MAIL`,
 `RCPT`, `DATA`, `RSET`, `NOOP`, `QUIT`,
 `VRFY`, `EXPN`, `HELP`, `STARTTLS`, `AUTH`,
-`BDAT`.
+`BDAT`. Treat them as read-only convention variables: codec parsing compares
+against ASCII string literals, so mutating them does not affect codec
+recognition, but `Client` uses these arrays when building outgoing commands.
 
 `STARTTLS`, `AUTH`, `BDAT`/`CHUNKING`, `8BITMIME`, `SMTPUTF8`, and `DSN` have
 session semantics in `Client`/`Server` (see below). Codecs validate UTF-8
@@ -251,9 +253,10 @@ For `SendMessage`, non-ASCII envelope/headers require `SMTPUTF8` and any 8-bit
 header/body data requires `8BITMIME`; if the server did not advertise the
 needed extension, `ErrUnsupported` is returned before the transaction starts.
 When both are advertised, `SendMessage` adds `SMTPUTF8` and/or `BODY=8BITMIME`
-to `MAIL FROM` automatically. `Send`/`SendBDAT` similarly add `SMTPUTF8` when
-the envelope contains non-ASCII (and `BODY=8BITMIME` for `Send` when available);
-the caller remains responsible for the opaque stream's header/content encoding.
+to `MAIL FROM` automatically. `Send`/`SendPipelined` similarly add `SMTPUTF8`
+when the envelope contains non-ASCII (and `BODY=8BITMIME` when available);
+`SendBDAT` adds `SMTPUTF8` when the envelope contains non-ASCII. The caller
+remains responsible for the opaque stream's header/content encoding.
 Raw `io.Reader` content in `Send`/`SendBDAT` is not scanned. Low-level
 `MailFrom`/`RcptTo` take caller-supplied parameters.
 
@@ -269,8 +272,9 @@ On the server, `Authenticator` is an interface with
 `AuthenticatorFunc`). `AUTH` is advertised as `AUTH PLAIN LOGIN` only when an
 authenticator is configured. The server replies `235` on success, `334` for
 challenges, `535` on rejected credentials, `530` for `MAIL` when `RequireAuth`
-is set and authentication is missing, `502` when AUTH is not configured, and
-`503` for bad sequence/duplicate AUTH. Authentication state is cleared by a TLS
+is set and authentication is missing, `502` when AUTH is not configured, `504`
+for an unrecognized mechanism, `501` for invalid base64, and `503` for bad
+sequence/duplicate AUTH. Authentication state is cleared by a TLS
 upgrade; transactions are reset on successful AUTH.
 
 `StartTLS(config *tls.Config)` requires `STARTTLS` to have been advertised by
@@ -288,9 +292,10 @@ first occurrence wins for duplicates) and `Supports(keyword)` checks a keyword
 case-insensitively. Capabilities are cleared at the start of a new `EHLO`, on
 `HELO`, and on `RSET`.
 
-High-level `Send` and `SendMessage` automatically recover pre-DATA transaction
-failures (synchronous 4xx/5xx rejection, local command encoding error, or a
-rejected `DATA` command): they send `RSET` and return the original error. Set
+High-level `Send`, `SendPipelined`, `SendMessage`, and `SendBDAT` automatically
+recover pre-DATA transaction failures (synchronous 4xx/5xx rejection, local
+command encoding error, or a rejected `DATA`/chunk command): they send `RSET` and
+return the original error. Set
 `ClientConfig.DisableAutoRSET` to skip that automatic `RSET` and keep control
 over resetting the transaction. If `RSET` fails, or on transport/protocol errors
 and reply `421`, the connection is closed and the client is unusable. Low-level
@@ -333,7 +338,7 @@ reject CR/LF injection and invalid header names with `ErrInvalidSyntax`.
 CRLF line endings; the caller can size a buffer with it:
 
 ```go
-var enc smtp.Encoder
+enc := smtp.NewEncoder()
 size, err := enc.MessageLength(msg)
 dst := make([]byte, size)
 written, err := enc.EncodeMessage(dst, msg)
@@ -387,8 +392,9 @@ session-level transport, framing/timeout, or DATA-stream errors. A single
 and must be safe for concurrent use. Invalid `*ReplyError` values from a handler
 (nil, non-4xx/5xx codes, or invalid reply text) are logged and replaced by 451.
 Exported command-word variables (`EHLO`, `MAIL`, etc.) are treated as read-only
-conventions; internal recognition uses unexported copies, so mutating them does
-not change library behavior.
+conventions; codec recognition uses ASCII string literals internally, so mutating
+them does not change codec parsing, though `Client` uses them to build outgoing
+commands.
 
 Deadlines: `Timeout` is applied per network read/write; `SessionTimeout` bounds
 the whole connection, `TransactionTimeout` runs from accepted `MAIL` until
@@ -426,9 +432,10 @@ produces 552 without closing the session. A syntax error in DATA produces one
 limit produces `552` and also closes the session. `SIZE` values must be 1–20 digits and must not exceed
 `MaxMessageSize`; when `MaxMessageSize` is negative, `SIZE` is not advertised
 and the `SIZE` MAIL parameter is rejected with 555. In response to `EHLO` the
-server advertises the hostname line plus `SIZE` (unless disabled),
-`PIPELINING`, `ENHANCEDSTATUSCODES`, `CHUNKING`, `8BITMIME`, `SMTPUTF8`, `DSN`
-(each unless disabled), `HELP`, and `AUTH PLAIN LOGIN` when configured. `BDAT <size> [LAST]` reads exactly `size` raw message octets,
+server advertises the hostname line plus `SIZE`, `PIPELINING`,
+`ENHANCEDSTATUSCODES`, `CHUNKING`, `HELP`, `8BITMIME`, `SMTPUTF8`, and `DSN`
+(the last three unless disabled), plus `AUTH PLAIN LOGIN` when configured and
+`STARTTLS` when TLS is configured and not yet established. `BDAT <size> [LAST]` reads exactly `size` raw message octets,
 streams them to the handler, replies `250` per chunk, and finalizes on `LAST`
 with 250 or the handler's reply/error; `503` is returned for invalid sequence
 (`RCPT`/`DATA` after BDAT started, BDAT without MAIL/RCPT), `552` for
@@ -441,10 +448,10 @@ MAIL parameters: `SIZE`, `BODY=7BIT` or `BODY=8BITMIME` (`BINARYMIME` returns
 `ORCPT=<type>;<address>`. Unsupported/disabled parameters return 555 and invalid
 values 501. Non-ASCII MAIL/RCPT addresses are accepted only when `SMTPUTF8`
 was set on MAIL (otherwise 553); if `DisableSMTPUTF8` is set the SMTPUTF8
-parameter returns 555. DATA remains opaque octets (8-bit octets are accepted
-with 8BITMIME advertised); SMTPUTF8 header conformance is not enforced on the
-server's DATA stream. DSN parameters are validated but not passed to
-`MessageHandler`.
+parameter returns 555. DATA remains opaque octets: 8-bit octets are accepted
+(8BITMIME is advertised by default), and SMTPUTF8 header conformance is not
+enforced on the server's DATA stream. DSN parameters are validated but not
+passed to `MessageHandler`.
 Malformed or overlong command lines receive one `500 5.5.2 Syntax error` reply
 and the remainder of the line is discarded through LF before parsing resumes,
 independent of how the input is split across reads.
@@ -533,37 +540,37 @@ Tested with `go1.27.0`, `linux/amd64`, AMD Ryzen 7 9800X3D:
 
 Command: `go test -run '^$' -bench . -benchmem .` (2026-12-22, `GOMAXPROCS=16`).
 `SetBytes` is computed from `CommandLength`/`ReplyLength` (not hard-coded).
-Total run time: `35.851s`.
+Total run time: `35.831s`.
 
 | Benchmark | ns/op | MB/s | B/op | allocs/op |
 |-------------------------------------------|--------:|--------:|------:|----------:|
-| `BenchmarkEncodeCommandMail` | 56.18 | 1281.51 | 0 | 0 |
-| `BenchmarkEncodeCommandNearLimit` | 308.4 | 1660.02 | 0 | 0 |
-| `BenchmarkDecodeCommandMail` | 106.9 | 673.74 | 0 | 0 |
-| `BenchmarkDecodeCommandNearLimit` | 420.2 | 1218.57 | 0 | 0 |
-| `BenchmarkDecodeCommandMalformed` | 22.82 | 964.23 | 0 | 0 |
-| `BenchmarkDecodeCommandInsufficientDescriptors` | 45.34 | 639.56 | 0 | 0 |
-| `BenchmarkEncodeReplySingle` | 11.24 | 1246.08 | 0 | 0 |
-| `BenchmarkDecodeReplySingle` | 17.46 | 801.97 | 0 | 0 |
-| `BenchmarkEncodeReplyMultiline` | 43.68 | 1419.35 | 0 | 0 |
-| `BenchmarkDecodeReplyMultiline` | 59.20 | 1047.23 | 0 | 0 |
-| `BenchmarkDecodeReplyMalformed` | 31.44 | 922.33 | 0 | 0 |
-| `BenchmarkDecodeReplyInsufficientDescriptors` | 26.91 | 780.45 | 0 | 0 |
-| `BenchmarkEncodeData` | 3682 | 1123.82 | 0 | 0 |
-| `BenchmarkDecodeData` | 3399 | 1218.92 | 0 | 0 |
-| `BenchmarkDecodeDataFragmented` | 46.98 | 446.96 | 0 | 0 |
-| `BenchmarkEncodeDataFragmented` | 42.31 | 401.79 | 0 | 0 |
-| `BenchmarkEncodeDataInsufficientCapacity` | 2.006 | — | 0 | 0 |
-| `BenchmarkDecodeDataMalformed` | 5.250 | 1714.30 | 0 | 0 |
-| `BenchmarkDecodeDataInsufficientCapacity` | 1.556 | 6428.59 | 0 | 0 |
-| `BenchmarkReuseCommand` | 121.9 | 401.87 | 0 | 0 |
-| `BenchmarkClientSendMessageShortLines` | 1,793,623 | 584.60 | 0 | 0 |
-| `BenchmarkClientSendMessageLongLines` | 1,678,725 | 624.61 | 0 | 0 |
-| `BenchmarkAuditSend/ShortMessage` | 659.5 | 19.71 | 0 | 0 |
-| `BenchmarkAuditSend/ManyLineBreaks` | 307,249 | 319.95 | 0 | 0 |
-| `BenchmarkAuditSend/LongLines` | 1,766,476 | 593.58 | 0 | 0 |
-| `BenchmarkClientServerSendMessage` | 11,073 | 1.17 | 2,349 | 37 |
-| `BenchmarkClientServerTransactions/Small/nil-handler` | 10,992 | 1.18 | 2,336 | 37 |
-| `BenchmarkClientServerTransactions/Small/io-copy` | 11,094 | 1.17 | 2,355 | 37 |
-| `BenchmarkClientServerTransactions/1MiB/nil-handler` | 3,043,326 | 344.54 | 67,887 | 1,061 |
-| `BenchmarkClientServerTransactions/1MiB/io-copy` | 3,069,872 | 341.56 | 68,042 | 1,061 |
+| `BenchmarkEncodeCommandMail` | 51.24 | 1405.13 | 0 | 0 |
+| `BenchmarkEncodeCommandNearLimit` | 288.0 | 1777.57 | 0 | 0 |
+| `BenchmarkDecodeCommandMail` | 113.0 | 637.41 | 0 | 0 |
+| `BenchmarkDecodeCommandNearLimit` | 415.2 | 1233.08 | 0 | 0 |
+| `BenchmarkDecodeCommandMalformed` | 23.74 | 926.63 | 0 | 0 |
+| `BenchmarkDecodeCommandInsufficientDescriptors` | 50.07 | 579.17 | 0 | 0 |
+| `BenchmarkEncodeReplySingle` | 10.72 | 1305.63 | 0 | 0 |
+| `BenchmarkDecodeReplySingle` | 17.16 | 815.91 | 0 | 0 |
+| `BenchmarkEncodeReplyMultiline` | 43.93 | 1411.37 | 0 | 0 |
+| `BenchmarkDecodeReplyMultiline` | 58.96 | 1051.60 | 0 | 0 |
+| `BenchmarkDecodeReplyMalformed` | 31.68 | 915.45 | 0 | 0 |
+| `BenchmarkDecodeReplyInsufficientDescriptors` | 27.17 | 773.01 | 0 | 0 |
+| `BenchmarkEncodeData` | 4005 | 1033.12 | 0 | 0 |
+| `BenchmarkDecodeData` | 3303 | 1254.25 | 0 | 0 |
+| `BenchmarkDecodeDataFragmented` | 46.25 | 454.03 | 0 | 0 |
+| `BenchmarkEncodeDataFragmented` | 48.21 | 352.59 | 0 | 0 |
+| `BenchmarkEncodeDataInsufficientCapacity` | 2.105 | — | 0 | 0 |
+| `BenchmarkDecodeDataMalformed` | 5.641 | 1595.58 | 0 | 0 |
+| `BenchmarkDecodeDataInsufficientCapacity` | 1.770 | 5648.93 | 0 | 0 |
+| `BenchmarkReuseCommand` | 119.8 | 408.92 | 0 | 0 |
+| `BenchmarkClientSendMessageShortLines` | 1851983 | 566.18 | 0 | 0 |
+| `BenchmarkClientSendMessageLongLines` | 1746813 | 600.26 | 0 | 0 |
+| `BenchmarkAuditSend/ShortMessage` | 626.1 | 20.76 | 0 | 0 |
+| `BenchmarkAuditSend/ManyLineBreaks` | 304979 | 322.33 | 0 | 0 |
+| `BenchmarkAuditSend/LongLines` | 1805473 | 580.76 | 0 | 0 |
+| `BenchmarkClientServerSendMessage` | 11400 | 1.14 | 2350 | 37 |
+| `BenchmarkClientServerTransactions/Small/nil-handler` | 11038 | 1.18 | 2336 | 37 |
+| `BenchmarkClientServerTransactions/Small/io-copy` | 11199 | 1.16 | 2356 | 37 |
+| `BenchmarkClientServerTransactions/1MiB/nil-handler` | 3243808 | 323.24 | 67883 | 1061 |
+| `BenchmarkClientServerTransactions/1MiB/io-copy` | 3078925 | 340.55 | 68084 | 1061 |
