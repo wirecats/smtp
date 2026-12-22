@@ -31,7 +31,6 @@ DATA state (call `Reset` to start a new DATA stream). DTO types (`Command`, `Par
 
 ```go
 enc := smtp.NewEncoder()
-wire := make([]byte, smtp.MaxCommandLine)
 cmd := smtp.Command{
     Command: smtp.MAIL[:],
     Path:    []byte("sender@example.com"),
@@ -40,17 +39,24 @@ cmd := smtp.Command{
     },
 }
 
+size, err := enc.CommandLength(&cmd)
+if err != nil {
+    return err
+}
+
+wire := make([]byte, size)
 n, err := enc.EncodeCommand(wire, &cmd)
 if err != nil {
     return err
 }
-// wire[:n] == "MAIL FROM:<sender@example.com> SIZE=123\r\n"
+// n == size; wire[:n] == "MAIL FROM:<sender@example.com> SIZE=123\r\n"
 ```
 
-Use `CommandLength(&cmd)` first when you need to size a destination buffer.
-`EncodeCommand` validates everything before writing, so on error `dst` is
-untouched. The same pattern applies to replies (`ReplyLength` then `EncodeReply`)
-and messages (`MessageLength` then `EncodeMessage`).
+`CommandLength` validates the command and returns the exact encoded size
+including CRLF; `MaxCommandLine` is only the RFC upper bound. `EncodeCommand`
+validates everything before writing, so on error `dst` is untouched. The same
+pattern applies to replies (`ReplyLength` then `EncodeReply`) and messages
+(`MessageLength` then `EncodeMessage`).
 
 ### Decode a command
 
@@ -83,9 +89,18 @@ lines := make([]smtp.ReplyLine, 16)
 replySrc := []byte("250 2.0.0 OK\r\n")
 consumed, err := dec.DecodeReply(replySrc, &reply, lines)
 // reply.Code is the first code; reply.Lines are physical lines (views into src)
-// Encode a reply:
-dst := make([]byte, smtp.MaxReplyLine)
-n, err := enc.EncodeReply(dst, &smtp.Reply{Code: 250, Text: []byte("2.0.0 OK")})
+```
+
+To encode a reply, size the destination with `ReplyLength`:
+
+```go
+outReply := smtp.Reply{Code: 250, Text: []byte("2.0.0 OK")}
+size, err := enc.ReplyLength(&outReply)
+if err != nil {
+    return err
+}
+dst := make([]byte, size)
+n, err := enc.EncodeReply(dst, &outReply)
 ```
 
 ### Streaming DATA
