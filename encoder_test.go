@@ -429,3 +429,252 @@ func TestValidateProtocolValues(t *testing.T) {
 		}
 	}
 }
+
+func TestSMTPUTF8Validation(t *testing.T) {
+	enc := NewEncoder()
+
+	if err := enc.ValidateDomain("почта.рф"); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("strict ValidateDomain = %v, want ErrUnsupported", err)
+	}
+
+	if err := enc.ValidateMailbox("почта@пример.рф"); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("strict ValidateMailbox = %v, want ErrUnsupported", err)
+	}
+
+	if err := enc.ValidateHeaderValue("Привет"); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("strict ValidateHeaderValue = %v, want ErrUnsupported", err)
+	}
+
+	if err := enc.ValidateMessage(&Message{
+		Recipients: []string{"r@example.com"},
+		Subject:    "Привет",
+	}); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("strict ValidateMessage = %v, want ErrUnsupported", err)
+	}
+
+	enc = NewEncoder(WithSMTPUTF8(true))
+
+	if err := enc.ValidateDomain("почта.рф"); err != nil {
+		t.Fatalf("UTF-8 ValidateDomain: %v", err)
+	}
+
+	if err := enc.ValidateMailbox("почта@пример.рф"); err != nil {
+		t.Fatalf("UTF-8 ValidateMailbox: %v", err)
+	}
+
+	if err := enc.ValidateHeaderValue("Привет"); err != nil {
+		t.Fatalf("UTF-8 ValidateHeaderValue: %v", err)
+	}
+
+	if err := enc.ValidateHeaderValue("bad\xff"); !errors.Is(err, ErrInvalidSyntax) {
+		t.Fatalf("invalid UTF-8 ValidateHeaderValue = %v, want ErrInvalidSyntax", err)
+	}
+
+	msg := &Message{
+		From:       "почта@пример.рф",
+		Recipients: []string{"r@example.com"},
+		Subject:    "Привет",
+		Body:       []byte("тело"),
+	}
+	if err := enc.ValidateMessage(msg); err != nil {
+		t.Fatalf("UTF-8 ValidateMessage: %v", err)
+	}
+
+	cmd := Command{
+		Command: MAIL[:],
+		Path:    []byte("почта@пример.рф"),
+		Params:  []Parameter{{Key: []byte("SMTPUTF8")}},
+	}
+	dst := make([]byte, MaxCommandLine)
+	n, err := enc.EncodeCommand(dst, &cmd)
+	if err != nil {
+		t.Fatalf("EncodeCommand UTF-8: %v", err)
+	}
+
+	dec := NewDecoder()
+	var decoded Command
+	params := make([]Parameter, 4)
+	_, err = dec.DecodeCommand(dst[:n], &decoded, params)
+	if !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("strict DecodeCommand = %v, want ErrUnsupported", err)
+	}
+
+	dec = NewDecoder(WithSMTPUTF8(true))
+	consumed, err := dec.DecodeCommand(dst[:n], &decoded, params)
+	if err != nil || consumed != n {
+		t.Fatalf("UTF-8 DecodeCommand = (%d, %v), want %d", consumed, err, n)
+	}
+
+	if string(decoded.Path) != "почта@пример.рф" {
+		t.Fatalf("decoded path = %q", decoded.Path)
+	}
+
+	enc.Reset()
+	if err := enc.ValidateMailbox("почта@пример.рф"); err != nil {
+		t.Fatalf("Reset lost SMTPUTF8 setting: %v", err)
+	}
+}
+
+func TestAddressLiteralValidation(t *testing.T) {
+	enc := NewEncoder()
+
+	valid := []string{
+		"[127.0.0.1]",
+		"[IPv6:::1]",
+		"[IPv6:2001:db8::1]",
+		"[IPv6:1:2:3:4:5:6:7:8]",
+		"[IPv6:::]",
+		"[IPv6:1::]",
+		"[IPv6:::ffff:192.0.2.128]",
+		"[IPv6:2001:db8::192.0.2.1]",
+		"[tag:value]",
+		"[tag:x>y]",
+		"[v1:foo]",
+	}
+
+	for _, domain := range valid {
+		if err := enc.ValidateDomain(domain); err != nil {
+			t.Fatalf("ValidateDomain(%q) = %v, want nil", domain, err)
+		}
+
+		if err := enc.ValidateAddressLiteral(domain); err != nil {
+			t.Fatalf("ValidateAddressLiteral(%q) = %v, want nil", domain, err)
+		}
+	}
+
+	invalid := []struct {
+		domain  string
+		wantErr error
+	}{
+		{"[IPv6:]", ErrInvalidSyntax},
+		{"[IPv6:abcd]", ErrInvalidSyntax},
+		{"[IPv6:1:2:3]", ErrInvalidSyntax},
+		{"[IPv6:1::2::3]", ErrInvalidSyntax},
+		{"[IPv6:::2::3]", ErrInvalidSyntax},
+		{"[IPv6:1:2:3:4:5:6:7]", ErrInvalidSyntax},
+		{"[IPv6:1:2:3:4:5:6:7:8:9]", ErrInvalidSyntax},
+		{"[IPv6:1:2:3:4:5:6:7:8::]", ErrInvalidSyntax},
+		{"[IPv6:1::2:3:4:5:6:7:8]", ErrInvalidSyntax},
+		{"[IPv6:12345::1]", ErrInvalidSyntax},
+		{"[IPv6:g::1]", ErrInvalidSyntax},
+		{"[IPv6:1:2:3:4:5:6:192.168.0.256]", ErrInvalidSyntax},
+		{"[IPv6:1:2:3:4:5:6:7:192.168.0.1]", ErrInvalidSyntax},
+		{"[IPv6:1:2:3:4:5:6:7:8%eth0]", ErrInvalidSyntax},
+		{"[v1.foo]", ErrInvalidSyntax},
+		{"[v1.foo:bar]", ErrInvalidSyntax},
+		{"[tag:a b]", ErrInvalidSyntax},
+		{"[tag:a[b]", ErrInvalidSyntax},
+		{"[tag:a\\b]", ErrInvalidSyntax},
+		{"[tag:\xff]", ErrUnsupported},
+		{"[IPv6:\xff::1]", ErrUnsupported},
+	}
+
+	for _, tc := range invalid {
+		if err := enc.ValidateDomain(tc.domain); !errors.Is(err, tc.wantErr) {
+			t.Fatalf("ValidateDomain(%q) = %v, want %v", tc.domain, err, tc.wantErr)
+		}
+
+		if err := enc.ValidateAddressLiteral(tc.domain); !errors.Is(err, tc.wantErr) {
+			t.Fatalf("ValidateAddressLiteral(%q) = %v, want %v", tc.domain, err, tc.wantErr)
+		}
+	}
+
+	if err := enc.ValidateMailbox("@a,@b:user@c"); !errors.Is(err, ErrInvalidSyntax) {
+		t.Fatalf("source route ValidateMailbox = %v, want ErrInvalidSyntax", err)
+	}
+
+	if err := enc.ValidateMailbox("a@[tag:x>y]"); err != nil {
+		t.Fatalf("ValidateMailbox address literal = %v", err)
+	}
+
+	cmd := Command{Command: MAIL[:], Path: []byte("a@[tag:x>y]")}
+	dst := make([]byte, MaxCommandLine)
+	n, err := enc.EncodeCommand(dst, &cmd)
+	if err != nil {
+		t.Fatalf("EncodeCommand: %v", err)
+	}
+
+	if string(dst[:n]) != "MAIL FROM:<a@[tag:x>y]>\r\n" {
+		t.Fatalf("encoded command = %q", dst[:n])
+	}
+
+	dec := NewDecoder()
+	var decoded Command
+	params := make([]Parameter, 4)
+	consumed, err := dec.DecodeCommand(dst[:n], &decoded, params)
+	if err != nil || consumed != n || string(decoded.Path) != "a@[tag:x>y]" {
+		t.Fatalf("DecodeCommand = (%d, %q, %v)", consumed, decoded.Path, err)
+	}
+
+	rcpt := []byte("RCPT TO:<a@[tag:x>y]>\r\n")
+	consumed, err = dec.DecodeCommand(rcpt, &decoded, params)
+	if err != nil || consumed != len(rcpt) || string(decoded.Path) != "a@[tag:x>y]" {
+		t.Fatalf("DecodeCommand RCPT = (%d, %q, %v)", consumed, decoded.Path, err)
+	}
+
+	badEHLO := []byte("EHLO [IPv6:1:2:3]\r\n")
+	if _, err := dec.DecodeCommand(badEHLO, &decoded, nil); !errors.Is(err, ErrInvalidSyntax) {
+		t.Fatalf("DecodeCommand invalid IPv6 = %v, want ErrInvalidSyntax", err)
+	}
+}
+
+func TestExportedCommandVarsDoNotBreakRecognition(t *testing.T) {
+	original := EHLO
+	t.Cleanup(func() {
+		EHLO = original
+	})
+	EHLO[0] = 'X'
+
+	var dec Decoder
+	var cmd Command
+	consumed, err := dec.DecodeCommand([]byte("EHLO example.com\r\n"), &cmd, nil)
+	if err != nil || consumed != len("EHLO example.com\r\n") {
+		t.Fatalf("DecodeCommand after mutating EHLO = (%d, %v)", consumed, err)
+	}
+
+	var enc Encoder
+	encodeCmd := Command{Command: []byte("EHLO"), Argument: []byte("example.com")}
+	dst := make([]byte, MaxCommandLine)
+	n, err := enc.EncodeCommand(dst, &encodeCmd)
+	if err != nil || string(dst[:n]) != "EHLO example.com\r\n" {
+		t.Fatalf("EncodeCommand after mutating EHLO = (%d, %q, %v)", n, dst[:n], err)
+	}
+}
+
+func TestRFC5321Compatibility(t *testing.T) {
+	dec := NewDecoder()
+	params := make([]Parameter, 4)
+	var cmd Command
+
+	for _, wire := range []string{
+		"RCPT TO:<Postmaster>\r\n",
+		"RCPT TO:<postmaster>\r\n",
+		"RCPT TO:<POSTMASTER>\r\n",
+	} {
+		consumed, err := dec.DecodeCommand([]byte(wire), &cmd, params)
+		if err != nil || consumed != len(wire) {
+			t.Fatalf("DecodeCommand(%q) = (%d, %v)", wire, consumed, err)
+		}
+
+		if len(cmd.Path) == 0 {
+			t.Fatalf("DecodeCommand(%q) empty path", wire)
+		}
+	}
+
+	if _, err := dec.DecodeCommand([]byte("MAIL FROM:<Postmaster>\r\n"), &cmd, params); !errors.Is(err, ErrInvalidSyntax) {
+		t.Fatalf("MAIL Postmaster = %v, want ErrInvalidSyntax", err)
+	}
+
+	enc := NewEncoder()
+	dst := make([]byte, MaxCommandLine)
+	rcpt := Command{Command: RCPT[:], Path: []byte("Postmaster")}
+	n, err := enc.EncodeCommand(dst, &rcpt)
+	if err != nil || string(dst[:n]) != "RCPT TO:<Postmaster>\r\n" {
+		t.Fatalf("EncodeCommand RCPT Postmaster = (%d, %q, %v)", n, dst[:n], err)
+	}
+
+	mail := Command{Command: MAIL[:], Path: []byte("Postmaster")}
+	if _, err := enc.EncodeCommand(dst, &mail); !errors.Is(err, ErrInvalidSyntax) {
+		t.Fatalf("EncodeCommand MAIL Postmaster = %v, want ErrInvalidSyntax", err)
+	}
+}

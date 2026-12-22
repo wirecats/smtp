@@ -10,6 +10,22 @@
 // Parsing is deliberately separate from session policy: Decoder.DecodeCommand
 // and Decoder.DecodeReply validate wire syntax only and never decide whether an
 // address or command is acceptable to an application.
+//
+// Client and Server provide lightweight, reusable SMTP sessions over a
+// caller-supplied net.Conn/net.Listener. The server supports RFC 5321
+// sequencing, PIPELINING with batched replies, SIZE/SIZE parameter limits,
+// STARTTLS with a configured TLSConfig, AUTH PLAIN/LOGIN with an
+// Authenticator, CHUNKING/BDAT, 8BITMIME, SMTPUTF8, DSN parameter
+// validation, per-session/transaction/DATA/drain deadlines and connection
+// limits. The client supports capability discovery (Capabilities/Supports),
+// STARTTLS, AUTH PLAIN/LOGIN, DATA/BDAT streaming, pipelined transaction
+// sending, and automatic pre-DATA RSET recovery.
+//
+// Non-ASCII envelope paths and message headers are rejected by default
+// (ErrUnsupported); enable RFC 6531 validation with WithSMTPUTF8(true) on
+// NewEncoder/NewDecoder. 8-bit message content requires 8BITMIME negotiation.
+// MIME/RFC 5322 parsing, DNS, delivery queues, DKIM, SPF, and persistence are
+// intentionally out of scope.
 package smtp
 
 const (

@@ -5,11 +5,21 @@ import (
 	"testing"
 )
 
+const allocSeriesCalls = 512
+
 var (
 	allocInt     int
 	errAllocSink error
 	allocBool    bool
 )
+
+func runAllocSeries(f func()) float64 {
+	return testing.AllocsPerRun(1, func() {
+		for range allocSeriesCalls {
+			f()
+		}
+	})
+}
 
 func TestZeroAllocationsDecodeCommand(t *testing.T) {
 	params := make([]Parameter, 4)
@@ -31,7 +41,7 @@ func TestZeroAllocationsDecodeCommand(t *testing.T) {
 
 	for _, fx := range fixtures {
 		t.Run(fx.name, func(t *testing.T) {
-			allocs := testing.AllocsPerRun(200, func() {
+			allocs := runAllocSeries(func() {
 				consumed, err = testDecoder.DecodeCommand(fx.src, cmdPtr, params)
 			})
 			if allocs != 0 {
@@ -78,7 +88,7 @@ func TestZeroAllocationsEncodeCommand(t *testing.T) {
 
 	for _, fx := range fixtures {
 		t.Run(fx.name, func(t *testing.T) {
-			allocs := testing.AllocsPerRun(200, func() {
+			allocs := runAllocSeries(func() {
 				written, err = testEncoder.EncodeCommand(fx.dst, fx.cmd)
 			})
 			if allocs != 0 {
@@ -121,7 +131,7 @@ func TestZeroAllocationsDecodeReply(t *testing.T) {
 				targetLines = smallLines
 			}
 
-			allocs := testing.AllocsPerRun(200, func() {
+			allocs := runAllocSeries(func() {
 				consumed, err = testDecoder.DecodeReply(fx.src, replyPtr, targetLines)
 			})
 			if allocs != 0 {
@@ -160,7 +170,7 @@ func TestZeroAllocationsEncodeReply(t *testing.T) {
 
 	for _, fx := range fixtures {
 		t.Run(fx.name, func(t *testing.T) {
-			allocs := testing.AllocsPerRun(200, func() {
+			allocs := runAllocSeries(func() {
 				written, err = testEncoder.EncodeReply(fx.dst, fx.reply)
 			})
 			if allocs != 0 {
@@ -209,7 +219,7 @@ func TestZeroAllocationsData(t *testing.T) {
 		var done bool
 		var err error
 
-		allocs := testing.AllocsPerRun(200, func() {
+		allocs := runAllocSeries(func() {
 			enc.Reset()
 			srcPos := 0
 			for {
@@ -247,7 +257,7 @@ func TestZeroAllocationsData(t *testing.T) {
 		var done bool
 		var err error
 
-		allocs := testing.AllocsPerRun(200, func() {
+		allocs := runAllocSeries(func() {
 			dec.Reset()
 			srcPos := 0
 			for srcPos < len(wireBytes) {
@@ -279,7 +289,7 @@ func TestZeroAllocationsData(t *testing.T) {
 		var done bool
 		var err error
 
-		allocs := testing.AllocsPerRun(200, func() {
+		allocs := runAllocSeries(func() {
 			enc.Reset()
 			consumed, written, done, err = enc.EncodeData(nil, msg, false)
 		})
@@ -299,7 +309,7 @@ func TestZeroAllocationsData(t *testing.T) {
 		var done bool
 		var err error
 
-		allocs := testing.AllocsPerRun(200, func() {
+		allocs := runAllocSeries(func() {
 			enc.Reset()
 			consumed, written, done, err = enc.EncodeData(dst, bad, true)
 		})
@@ -318,7 +328,7 @@ func TestZeroAllocationsData(t *testing.T) {
 		var done bool
 		var err error
 
-		allocs := testing.AllocsPerRun(200, func() {
+		allocs := runAllocSeries(func() {
 			dec.Reset()
 			consumed, written, done, err = dec.DecodeData(nil, wireBytes)
 		})
@@ -338,7 +348,7 @@ func TestZeroAllocationsData(t *testing.T) {
 		var done bool
 		var err error
 
-		allocs := testing.AllocsPerRun(200, func() {
+		allocs := runAllocSeries(func() {
 			dec.Reset()
 			consumed, written, done, err = dec.DecodeData(dst, bad)
 		})
@@ -354,7 +364,7 @@ func TestZeroAllocationsData(t *testing.T) {
 	t.Run("reset", func(t *testing.T) {
 		var enc Encoder
 		var dec Decoder
-		allocs := testing.AllocsPerRun(200, func() {
+		allocs := runAllocSeries(func() {
 			enc.Reset()
 			dec.Reset()
 		})
@@ -376,7 +386,7 @@ func TestZeroAllocationsMessageEncode(t *testing.T) {
 	var written int
 	var err error
 
-	allocs := testing.AllocsPerRun(200, func() {
+	allocs := runAllocSeries(func() {
 		written, err = testEncoder.EncodeMessage(dst, &msg)
 	})
 	if allocs != 0 {

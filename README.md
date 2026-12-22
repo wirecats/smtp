@@ -46,15 +46,26 @@ err := srv.ListenAndServe(ctx, "127.0.0.1:2525")
 c := smtp.NewClient(conn, smtp.ClientConfig{LocalName: "localhost"})
 defer c.Close()
 
-c.ReadGreeting()
-c.Ehlo("")
-c.SendMessage(&smtp.Message{
+if err := c.ReadGreeting(); err != nil {
+return err
+}
+
+if err := c.Ehlo(""); err != nil {
+return err
+}
+
+if err := c.SendMessage(&smtp.Message{
 From:       "sender@example.com",
 Recipients: []string{"rcpt@example.com"},
 Subject:    "Test",
 Body:       []byte("Hello"),
-})
-c.Quit()
+}); err != nil {
+return err
+}
+
+if err := c.Quit(); err != nil {
+return err
+}
 ```
 
 There are also lower-level methods: `MailFrom`, `RcptTo`, `Data`, `Send`,
@@ -64,7 +75,10 @@ There are also lower-level methods: `MailFrom`, `RcptTo`, `Data`, `Send`,
 
 `Encoder` and `Decoder` are the codec contexts. Their zero values are ready for
 use; `NewEncoder()` and `NewDecoder()` are optional constructors returning
-ready-to-use pointers. One-shot command/reply/message methods are stateless,
+ready-to-use pointers. `NewEncoder(WithSMTPUTF8(true))` /
+`NewDecoder(WithSMTPUTF8(true))` enable RFC 6531 UTF-8 validation for envelope
+paths and message header values (disabled by default; ASCII only, non-ASCII
+returns `ErrUnsupported`). One-shot command/reply/message methods are stateless,
 while `EncodeData` /
 `DecodeData` use the object's incremental DATA state (call `Reset` to start a
 new DATA stream). DTO types (`Command`, `Parameter`, `Reply`, `ReplyLine`,
@@ -106,23 +120,100 @@ read-only fixed-size byte arrays (use `EHLO[:]` for a `[]byte` view):
 `VRFY`, `EXPN`, `HELP`, `STARTTLS`, `AUTH`,
 `BDAT`.
 
-`STARTTLS`, `AUTH`, and `BDAT` are recognized syntactically only; their
-protocol semantics are not implemented. Non-ASCII SMTPUTF8 content returns
-`ErrUnsupported`. MIME/RFC 5322 parsing, DNS, delivery queues, DKIM, SPF, and
-persistence are out of scope.
+`STARTTLS`, `AUTH`, `BDAT`/`CHUNKING`, `8BITMIME`, `SMTPUTF8`, and `DSN` have
+session semantics in `Client`/`Server` (see below). Codecs validate UTF-8
+envelope/header content only when `WithSMTPUTF8(true)` is passed to `NewEncoder`/`NewDecoder`. MIME/RFC 5322
+parsing, DNS, delivery queues, DKIM, SPF, and persistence are out of scope.
 
 ### Client
 
 `NewClient(conn net.Conn, cfg ...ClientConfig) *Client`
 
-`ClientConfig`: `LocalName` (default `"localhost"`), `Timeout` (default 30s).
+`ClientConfig`: `LocalName` (default `"localhost"`), `Timeout` (default 30s),
+`DisableAutoRSET` (default `false`; disables automatic `RSET` in `Send`/`SendMessage`
+after pre-DATA failures, leaving reset/discard responsibility to the caller).
 
 `conn` must be a reliable byte stream (TCP, TLS, Unix stream, or `net.Pipe`);
 UDP and other datagram transports are unsupported.
 
-`ReadGreeting`, `Ehlo`, `Helo`, `MailFrom`, `RcptTo`, `Data`, `Send`,
-`SendMessage`, `Exec`, `ReadReply`, `LastReply`, `Noop`, `Rset`, `Quit`,
-`Close`.
+`ReadGreeting`, `Ehlo`, `Helo`, `StartTLS`, `MailFrom`, `RcptTo`, `Data`,
+`DataBDAT`, `Send`, `SendPipelined`, `SendMessage`, `SendBDAT`, `Pipeline`,
+`Auth`, `AuthPlain`, `AuthLogin`, `Exec`, `ReadReply`, `LastReply`,
+`Capabilities`, `Supports`, `Noop`, `Rset`, `Quit`, `Close` (`Close` is
+idempotent).
+
+`Pipeline(commands ...*Command) ([]int, error)` encodes and sends commands in one
+batch and returns their reply codes. `SendPipelined(from, recipients, r)` sends
+`MAIL`, all `RCPT`, and `DATA` together (RFC 2920), reads replies up to `354`,
+then streams `r` as DATA content; it requires the server to advertise
+`PIPELINING`. If some recipients are rejected while others are accepted and the
+server returns `354`, the client closes the connection to abort safely.
+Unsupported `PIPELINING` returns `ErrUnsupported`.
+
+`DataBDAT` streams an `io.Reader` as raw `BDAT <size>` chunks (no dot-stuffing)
+and finishes with `BDAT <size> LAST`; it requires the server to advertise
+`CHUNKING` (otherwise `ErrUnsupported`). `SendBDAT` does MAIL/RCPT plus
+`DataBDAT` and recovers transaction errors like `Send`. Empty input sends
+`BDAT 0 LAST`.
+
+For `SendMessage`, non-ASCII envelope/headers require `SMTPUTF8` and any 8-bit
+header/body data requires `8BITMIME`; if the server did not advertise the
+needed extension, `ErrUnsupported` is returned before the transaction starts.
+When both are advertised, `SendMessage` adds `SMTPUTF8` and/or `BODY=8BITMIME`
+to `MAIL FROM` automatically. `Send`/`SendBDAT` similarly add `SMTPUTF8` when
+the envelope contains non-ASCII (and `BODY=8BITMIME` for `Send` when available);
+the caller remains responsible for the opaque stream's header/content encoding.
+Raw `io.Reader` content in `Send`/`SendBDAT` is not scanned. Low-level
+`MailFrom`/`RcptTo` take caller-supplied parameters.
+
+`Auth(mechanism, username, password)` supports `PLAIN` and `LOGIN`
+(case-insensitive); `AuthPlain`/`AuthLogin` are convenience wrappers. Plain
+uses an initial response with an empty authorization identity (`\0user\0pass`);
+Login handles the server's `334` username/password challenges. Successful
+authentication requires reply `235`; failure reply codes (for example `535`) are
+returned as `*ReplyError`. Unsupported mechanisms return `ErrUnsupported`.
+
+On the server, `Authenticator` is an interface with
+`Authenticate(ctx, mechanism, username, password) error` (or
+`AuthenticatorFunc`). `AUTH` is advertised as `AUTH PLAIN LOGIN` only when an
+authenticator is configured. The server replies `235` on success, `334` for
+challenges, `535` on rejected credentials, `530` for `MAIL` when `RequireAuth`
+is set and authentication is missing, `502` when AUTH is not configured, and
+`503` for bad sequence/duplicate AUTH. Authentication state is cleared by a TLS
+upgrade; transactions are reset on successful AUTH.
+
+`StartTLS(config *tls.Config)` requires `STARTTLS` to have been advertised by
+the latest successful `EHLO` (otherwise it returns `ErrStartTLSUnavailable`),
+sends `STARTTLS`, requires `220`, performs the TLS handshake, closes the
+connection on handshake/transport failure, and clears capabilities. Call `Ehlo`
+again after a successful upgrade. The server advertises `STARTTLS` only when
+`TLSConfig` is set and before TLS is established; it requires EHLO/HELO before
+`STARTTLS`, rejects `STARTTLS` during a transaction or after TLS is active, and
+after the handshake forgets the previous greeting/transaction state.
+
+After a successful `EHLO`, `Capabilities()` returns a copy of parsed extension
+capabilities (`Capability{Keyword, Params}` in reply order, uppercase keywords,
+first occurrence wins for duplicates) and `Supports(keyword)` checks a keyword
+case-insensitively. Capabilities are cleared at the start of a new `EHLO`, on
+`HELO`, and on `RSET`.
+
+High-level `Send` and `SendMessage` automatically recover pre-DATA transaction
+failures (synchronous 4xx/5xx rejection, local command encoding error, or a
+rejected `DATA` command): they send `RSET` and return the original error. Set
+`ClientConfig.DisableAutoRSET` to skip that automatic `RSET` and keep control
+over resetting the transaction. If `RSET` fails, or on transport/protocol errors
+and reply `421`, the connection is closed and the client is unusable. Low-level
+methods (`MailFrom`, `RcptTo`, `Data`, `Exec`) do not perform implicit `RSET`.
+
+Once `354` is received, any local failure while streaming the body (reader
+error, encode/line-limit error, write error, or missing final CRLF) closes the
+connection and poisons the client; it never sends `RSET` or a terminating dot,
+and later operations fail without writing to the wire. A negative final SMTP
+reply after a complete DATA transfer leaves the session synchronized except for
+`421`, which closes the connection. If the terminating dot was sent but the
+final reply could not be read, `Data`/`Send`/`SendMessage` return an error
+wrapping `ErrDeliveryUnknown`: delivery outcome is unknown and retrying can
+create a duplicate.
 
 ### Message
 
@@ -160,9 +251,16 @@ written, err := enc.EncodeMessage(dst, msg)
 `EncodeMessage` validates before writing, returns `ErrBufferTooSmall` without
 partial writes when dst is too small, emits `From`, `To`, and `Subject` headers
 followed by `Headers`, normalizes body line endings to canonical CRLF, and
-rejects CR/LF injection with `ErrInvalidSyntax`. `Client.SendMessage` streams
-the same encoding directly into DATA without building a full message buffer in
-memory. Core codecs still treat mail data as opaque bytes.
+rejects CR/LF injection with `ErrInvalidSyntax`. `ValidateMessage` validates
+`From` (unless empty for the null reverse path) and every recipient as RFC 5321
+mailboxes, so invalid paths fail before `MAIL`/`RCPT` starts; it also rejects
+any encoded header line or normalized body line longer than 998 octets
+(excluding CRLF) with `ErrLimitExceeded`; header folding and MIME encoding are
+not performed, so callers must pre-fold/encode long values (including long `To`
+recipient lists). Non-ASCII header values require `WithSMTPUTF8(true)` on the
+Encoder. `Client.SendMessage` uses the same validation before starting MAIL and
+streams the same encoding directly into DATA without building a full message
+buffer in memory. Core codecs still treat mail data as opaque bytes.
 
 ### Server
 
@@ -170,16 +268,95 @@ memory. Core codecs still treat mail data as opaque bytes.
 
 `ServerConfig`: `Hostname` (default `"localhost"`; empty, >255 octets, or invalid
 domain/address-literal values also fall back to `"localhost"`), `Timeout`
-(default 2m), `MaxMessageSize` (default 1 MiB; negative disables SIZE),
-`MaxRecipients` (default 100), `Handler`.
+(default 2m per I/O operation), `SessionTimeout`, `TransactionTimeout`,
+`DataTimeout`, `DrainTimeout` (optional total deadlines; zero disables),
+`MaxConnections` (optional concurrent connection limit; excess receives 421),
+`MaxMessageSize` (default 1 MiB; negative disables SIZE),
+`MaxRecipients` (default 100), `TLSConfig` (non-nil enables STARTTLS),
+`Authenticator` (non-nil enables `AUTH PLAIN LOGIN` and advertises it in EHLO),
+`RequireAuth` (rejects `MAIL` with 530 until authentication succeeds),
+`Disable8BITMIME`, `DisableSMTPUTF8`, `DisableDSN` (extension opt-outs; all
+three are enabled and advertised by default), `Handler`.
 
 `Serve(ctx, ln)`, `ListenAndServe(ctx, addr)`, `ServeConn(ctx, conn)`.
 
+`Serve` takes ownership of `ln` and always closes it before returning after
+starting a run; if another `Serve` is already active it returns an error without
+closing `ln` (caller retains ownership). `ListenAndServe` closes its newly opened
+listener if the server is already serving. Cancellation or an `Accept` failure
+closes the listener/active connections, cancels the handler context on every
+stop path before waiting, and waits for handlers to exit; the same `Server` can
+be served again sequentially. `ServeConn` keeps its caller-owned behavior and
+is not force-closed by context cancellation.
+
+`MessageHandler` errors are normally translated into SMTP replies (including
+fallback 451) and do not terminate the session; `ServeConn` returns only
+session-level transport, framing/timeout, or DATA-stream errors. A single
+`MessageHandler` instance may be called concurrently for different connections
+and must be safe for concurrent use. Invalid `*ReplyError` values from a handler
+(nil, non-4xx/5xx codes, or invalid reply text) are logged and replaced by 451.
+Exported command-word variables (`EHLO`, `MAIL`, etc.) are treated as read-only
+conventions; internal recognition uses unexported copies, so mutating them does
+not change library behavior.
+
+Deadlines: `Timeout` is applied per network read/write; `SessionTimeout` bounds
+the whole connection, `TransactionTimeout` runs from accepted `MAIL` until
+transaction completion/reset, `DataTimeout` bounds the DATA/BDAT content phase
+(including draining), and `DrainTimeout` starts when `MaxMessageSize` is
+exceeded while draining an oversized message. On an expired read/session
+deadline the server attempts to send `421 4.4.1 Timeout` before closing.
+`Accept` timeouts are retried with bounded exponential backoff (the deprecated
+`Temporary` heuristic is not used). A nil
+`Handler` and `ServeConn` still obey the per-operation and configured deadlines;
+`ServeConn` is not included in `MaxConnections`.
+
+The server advertises `PIPELINING` and batches replies for already-buffered
+pipelined commands into one write (flushing before blocking reads and before
+interactive transitions such as `STARTTLS` handshake, DATA content, AUTH
+challenges; batching buffer is bounded by the session output buffer and flushes
+as needed).
+
+The server advertises `STARTTLS` in EHLO when `TLSConfig` is configured, before
+TLS is established. `STARTTLS` is rejected with `502` when not configured and
+with `503` when sent before EHLO/HELO, during a transaction, or after TLS is
+already active. After a successful handshake, greeting and transaction state are
+reset, so a new `EHLO`/`HELO` is required.
+
 `MessageHandler` receives `Envelope{From, Recipients}` and a streaming
-`io.Reader`. Returning nil accepts (250); a 4xx/5xx `*ReplyError` selects that
-reply; other errors produce 451. Early handler returns are drained safely.
+`io.Reader`. If the connection closes before the DATA terminator, reading
+returns `io.ErrUnexpectedEOF` (not `io.EOF`), and handlers must commit a message
+only after the stream is read to completion without error. Returning nil accepts
+(250); a 4xx/5xx `*ReplyError` selects that reply; other errors produce 451. A handler panic is recovered, logged with a
+stack trace, and answered with 451 after DATA is drained, without killing the
+session or server. Early handler returns are drained safely.
 Exceeding `MaxMessageSize` returns `ErrMessageTooLarge` from the reader and
-produces 552. The server advertises only `SIZE` and `PIPELINING`.
+produces 552 without closing the session. A syntax error in DATA produces one
+`500 5.5.2 Syntax error` reply and closes the session; exceeding the DATA line
+limit produces `552` and also closes the session. `SIZE` values must be 1–20 digits and must not exceed
+`MaxMessageSize`; when `MaxMessageSize` is negative, `SIZE` is not advertised
+and the `SIZE` MAIL parameter is rejected with 555. In response to `EHLO` the
+server advertises the hostname line plus `SIZE` (unless disabled),
+`PIPELINING`, `ENHANCEDSTATUSCODES`, `CHUNKING`, `8BITMIME`, `SMTPUTF8`, `DSN`
+(each unless disabled), `HELP`, and `AUTH PLAIN LOGIN` when configured. `BDAT <size> [LAST]` reads exactly `size` raw message octets,
+streams them to the handler, replies `250` per chunk, and finalizes on `LAST`
+with 250 or the handler's reply/error; `503` is returned for invalid sequence
+(`RCPT`/`DATA` after BDAT started, BDAT without MAIL/RCPT), `552` for
+`MaxMessageSize`/size overflow, and truncated chunks close the session without
+accepting the message.
+
+MAIL parameters: `SIZE`, `BODY=7BIT` or `BODY=8BITMIME` (`BINARYMIME` returns
+555), `SMTPUTF8` (no value), `RET=FULL|HDRS`, `ENVID=<value>`. RCPT parameters:
+`NOTIFY=NEVER|SUCCESS,FAILURE,DELAY` (NEVER alone, no duplicates),
+`ORCPT=<type>;<address>`. Unsupported/disabled parameters return 555 and invalid
+values 501. Non-ASCII MAIL/RCPT addresses are accepted only when `SMTPUTF8`
+was set on MAIL (otherwise 553); if `DisableSMTPUTF8` is set the SMTPUTF8
+parameter returns 555. DATA remains opaque octets (8-bit octets are accepted
+with 8BITMIME advertised); SMTPUTF8 header conformance is not enforced on the
+server's DATA stream. DSN parameters are validated but not passed to
+`MessageHandler`.
+Malformed or overlong command lines receive one `500 5.5.2 Syntax error` reply
+and the remainder of the line is discarded through LF before parsing resumes,
+independent of how the input is split across reads.
 
 ## Ownership and lifetime
 
@@ -197,6 +374,14 @@ produces 552. The server advertises only `SIZE` and `PIPELINING`.
 descriptor entries before decoding and on error. `ServerConfig` is copied by
 `NewServer`.
 
+Client and server input buffers use a base slice with start/end indices and
+compact unread data only when tail space is insufficient. Buffers grow
+dynamically when needed (for example client multiline replies beyond 4 KiB) and
+retain capacity across the session, so long sessions do not reallocate on every
+reply/command. Server replies are encoded directly from strings without a
+per-reply `[]byte` conversion, and DATA is decoded directly into the handler's
+buffer instead of an intermediate buffer.
+
 ## Limits
 
 | Limit                     | Value                                                  |
@@ -205,6 +390,23 @@ descriptor entries before decoding and on error. `ServerConfig` is copied by
 | DATA text line            | 1000 octets including CRLF, excluding transparency dot |
 | Path                      | 256 octets including `<>`                              |
 | Local-part / domain       | 64 / 255 octets                                        |
+
+Address literals are validated strictly: IPv4 dotted-quad, RFC 5321
+`IPv6:...` syntax (including compressed forms and embedded IPv4), and
+`tag:content` general literals. Non-ASCII content returns `ErrUnsupported`.
+Source routes (`@a,@b:user@c`) are rejected with `ErrInvalidSyntax`; mailboxes
+must contain a single `local@domain` without A-d-l routing. Decoder path
+scanning is bracket-aware, so a `>` inside a general address literal such as
+`a@[tag:x>y]` round-trips correctly. The special `RCPT TO:<Postmaster>` form
+without a domain is accepted case-insensitively for RCPT only; MAIL still
+requires a full mailbox.
+
+`DecodeReply` accepts a final reply line containing only a three-digit code
+(`250\r\n`) as empty reply text (RFC 5321 §4.2); longer lines still require a
+space or hyphen delimiter. `DecodeData` implements compatible RFC 5321 §4.5.2
+transparency: `..` unstuffs to `.`, a single leading `.` followed by text is
+removed (`.x` -> `x`), a lone `.CRLF` line terminates DATA, and bare LF remains
+invalid.
 
 ## Errors
 
@@ -215,7 +417,9 @@ descriptor entries before decoding and on error. `ServerConfig` is copied by
 | `ErrInvalidSyntax`       | Malformed syntax, delimiter, code, line ending, or injection.                                                                     |
 | `ErrLimitExceeded`       | RFC 5321 fixed limit exceeded.                                                                                                    |
 | `ErrDescriptorExhausted` | `params`/`lines` slice too small; retry with more descriptors.                                                                    |
-| `ErrUnsupported`         | Unsupported extension semantics (for example SMTPUTF8).                                                                           |
+| `ErrUnsupported`         | Unsupported/disabled extension or non-ASCII content without UTF-8 support (for example SMTPUTF8).                                  |
+| `ErrStartTLSUnavailable` | `Client.StartTLS` called without `STARTTLS` in the latest successful `EHLO` reply.                                                |
+| `ErrDeliveryUnknown`     | DATA terminator was sent but the final server reply was lost; delivery outcome is unknown (retry may duplicate).                 |
 | `ErrMessageTooLarge`     | Server handler read exceeded `MaxMessageSize`; server drains DATA and replies 552.                                                |
 | `ErrInvalidArgument`     | Nil pointer/conn/listener or invalid `Command`.                                                                                   |
 
@@ -229,34 +433,46 @@ Tested with `go1.27.0`, `linux/amd64`, AMD Ryzen 7 9800X3D:
 - Core allocation tests: exactly **0 allocs** for encode/decode/reset, fragmented,
   malformed, insufficient-capacity, and descriptor-exhaustion paths.
 - All 20 core benchmarks: **0 B/op, 0 allocs/op**.
+- Client message-assembly benchmarks (1 MiB short/long lines) and
+  `BenchmarkAuditSend` scenarios: **0 B/op, 0 allocs/op**.
 - Fuzzing (30s each): `FuzzDecodeCommand`, `FuzzDecodeReply`, `FuzzDecodeData`
   pass; round-trip fuzz targets pass.
 
 ### Benchmark results
 
 Command: `go test -run '^$' -bench . -benchmem .` (2026-12-22, `GOMAXPROCS=16`).
+`SetBytes` is computed from `CommandLength`/`ReplyLength` (not hard-coded).
+Total run time: `35.851s`.
 
-| Benchmark                                       | ns/op |    MB/s | B/op | allocs/op |
-|-------------------------------------------------|------:|--------:|-----:|----------:|
-| `BenchmarkEncodeCommandMail`                    | 54.65 | 1171.03 |    0 |         0 |
-| `BenchmarkEncodeCommandNearLimit`               | 287.5 | 1780.89 |    0 |         0 |
-| `BenchmarkDecodeCommandMail`                    | 102.9 |  699.76 |    0 |         0 |
-| `BenchmarkDecodeCommandNearLimit`               | 414.9 | 1234.14 |    0 |         0 |
-| `BenchmarkDecodeCommandMalformed`               | 22.07 |  996.69 |    0 |         0 |
-| `BenchmarkDecodeCommandInsufficientDescriptors` | 44.99 |  644.63 |    0 |         0 |
-| `BenchmarkEncodeReplySingle`                    | 10.79 | 1111.79 |    0 |         0 |
-| `BenchmarkDecodeReplySingle`                    | 17.25 |  811.62 |    0 |         0 |
-| `BenchmarkEncodeReplyMultiline`                 | 42.82 | 1307.71 |    0 |         0 |
-| `BenchmarkDecodeReplyMultiline`                 | 61.26 | 1012.05 |    0 |         0 |
-| `BenchmarkDecodeReplyMalformed`                 | 32.59 |  889.82 |    0 |         0 |
-| `BenchmarkDecodeReplyInsufficientDescriptors`   | 27.00 |  777.68 |    0 |         0 |
-| `BenchmarkEncodeData`                           |  3567 | 1159.92 |    0 |         0 |
-| `BenchmarkDecodeData`                           |  3538 | 1171.11 |    0 |         0 |
-| `BenchmarkDecodeDataFragmented`                 | 45.53 |  461.21 |    0 |         0 |
-| `BenchmarkEncodeDataFragmented`                 | 43.28 |  392.83 |    0 |         0 |
-| `BenchmarkEncodeDataInsufficientCapacity`       | 1.884 |       — |    0 |         0 |
-| `BenchmarkDecodeDataMalformed`                  | 5.217 | 1725.22 |    0 |         0 |
-| `BenchmarkDecodeDataInsufficientCapacity`       | 1.759 | 5684.11 |    0 |         0 |
-| `BenchmarkReuseCommand`                         | 110.9 |  441.93 |    0 |         0 |
-
-Total run time: `23.772s`.
+| Benchmark | ns/op | MB/s | B/op | allocs/op |
+|-------------------------------------------|--------:|--------:|------:|----------:|
+| `BenchmarkEncodeCommandMail` | 56.18 | 1281.51 | 0 | 0 |
+| `BenchmarkEncodeCommandNearLimit` | 308.4 | 1660.02 | 0 | 0 |
+| `BenchmarkDecodeCommandMail` | 106.9 | 673.74 | 0 | 0 |
+| `BenchmarkDecodeCommandNearLimit` | 420.2 | 1218.57 | 0 | 0 |
+| `BenchmarkDecodeCommandMalformed` | 22.82 | 964.23 | 0 | 0 |
+| `BenchmarkDecodeCommandInsufficientDescriptors` | 45.34 | 639.56 | 0 | 0 |
+| `BenchmarkEncodeReplySingle` | 11.24 | 1246.08 | 0 | 0 |
+| `BenchmarkDecodeReplySingle` | 17.46 | 801.97 | 0 | 0 |
+| `BenchmarkEncodeReplyMultiline` | 43.68 | 1419.35 | 0 | 0 |
+| `BenchmarkDecodeReplyMultiline` | 59.20 | 1047.23 | 0 | 0 |
+| `BenchmarkDecodeReplyMalformed` | 31.44 | 922.33 | 0 | 0 |
+| `BenchmarkDecodeReplyInsufficientDescriptors` | 26.91 | 780.45 | 0 | 0 |
+| `BenchmarkEncodeData` | 3682 | 1123.82 | 0 | 0 |
+| `BenchmarkDecodeData` | 3399 | 1218.92 | 0 | 0 |
+| `BenchmarkDecodeDataFragmented` | 46.98 | 446.96 | 0 | 0 |
+| `BenchmarkEncodeDataFragmented` | 42.31 | 401.79 | 0 | 0 |
+| `BenchmarkEncodeDataInsufficientCapacity` | 2.006 | — | 0 | 0 |
+| `BenchmarkDecodeDataMalformed` | 5.250 | 1714.30 | 0 | 0 |
+| `BenchmarkDecodeDataInsufficientCapacity` | 1.556 | 6428.59 | 0 | 0 |
+| `BenchmarkReuseCommand` | 121.9 | 401.87 | 0 | 0 |
+| `BenchmarkClientSendMessageShortLines` | 1,793,623 | 584.60 | 0 | 0 |
+| `BenchmarkClientSendMessageLongLines` | 1,678,725 | 624.61 | 0 | 0 |
+| `BenchmarkAuditSend/ShortMessage` | 659.5 | 19.71 | 0 | 0 |
+| `BenchmarkAuditSend/ManyLineBreaks` | 307,249 | 319.95 | 0 | 0 |
+| `BenchmarkAuditSend/LongLines` | 1,766,476 | 593.58 | 0 | 0 |
+| `BenchmarkClientServerSendMessage` | 11,073 | 1.17 | 2,349 | 37 |
+| `BenchmarkClientServerTransactions/Small/nil-handler` | 10,992 | 1.18 | 2,336 | 37 |
+| `BenchmarkClientServerTransactions/Small/io-copy` | 11,094 | 1.17 | 2,355 | 37 |
+| `BenchmarkClientServerTransactions/1MiB/nil-handler` | 3,043,326 | 344.54 | 67,887 | 1,061 |
+| `BenchmarkClientServerTransactions/1MiB/io-copy` | 3,069,872 | 341.56 | 68,042 | 1,061 |

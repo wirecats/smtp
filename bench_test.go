@@ -2,7 +2,13 @@ package smtp
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net"
+	"strings"
 	"testing"
+	"time"
 )
 
 var (
@@ -36,8 +42,13 @@ func BenchmarkEncodeCommandMail(b *testing.B) {
 	dst := make([]byte, MaxCommandLine)
 	var n int
 	var err error
+	length, err := testEncoder.CommandLength(&cmd)
+	if err != nil {
+		b.Fatal(err)
+	}
+
 	b.ReportAllocs()
-	b.SetBytes(int64(64))
+	b.SetBytes(int64(length))
 	for b.Loop() {
 		n, err = testEncoder.EncodeCommand(dst, &cmd)
 	}
@@ -50,8 +61,13 @@ func BenchmarkEncodeCommandNearLimit(b *testing.B) {
 	dst := make([]byte, MaxCommandLine)
 	var n int
 	var err error
+	length, err := testEncoder.CommandLength(&cmd)
+	if err != nil {
+		b.Fatal(err)
+	}
+
 	b.ReportAllocs()
-	b.SetBytes(int64(MaxCommandLine))
+	b.SetBytes(int64(length))
 	for b.Loop() {
 		n, err = testEncoder.EncodeCommand(dst, &cmd)
 	}
@@ -122,8 +138,13 @@ func BenchmarkEncodeReplySingle(b *testing.B) {
 	dst := make([]byte, MaxReplyLine)
 	var n int
 	var err error
+	length, err := testEncoder.ReplyLength(&reply)
+	if err != nil {
+		b.Fatal(err)
+	}
+
 	b.ReportAllocs()
-	b.SetBytes(int64(12))
+	b.SetBytes(int64(length))
 	for b.Loop() {
 		n, err = testEncoder.EncodeReply(dst, &reply)
 	}
@@ -157,8 +178,13 @@ func BenchmarkEncodeReplyMultiline(b *testing.B) {
 	dst := make([]byte, 4*MaxReplyLine)
 	var n int
 	var err error
+	length, err := testEncoder.ReplyLength(&reply)
+	if err != nil {
+		b.Fatal(err)
+	}
+
 	b.ReportAllocs()
-	b.SetBytes(56)
+	b.SetBytes(int64(length))
 	for b.Loop() {
 		n, err = testEncoder.EncodeReply(dst, &reply)
 	}
@@ -387,4 +413,230 @@ func BenchmarkReuseCommand(b *testing.B) {
 	}
 	benchInt = written
 	errBenchSink = err
+}
+
+type benchConn struct {
+	replies []byte
+	pos     int
+}
+
+func (*benchConn) Write(p []byte) (int, error) {
+	return len(p), nil
+}
+
+func (c *benchConn) Read(p []byte) (int, error) {
+	if c.pos >= len(c.replies) {
+		return 0, io.EOF
+	}
+
+	n := copy(p, c.replies[c.pos:])
+	c.pos += n
+	return n, nil
+}
+
+func (*benchConn) Close() error                     { return nil }
+func (*benchConn) LocalAddr() net.Addr              { return benchAddr{} }
+func (*benchConn) RemoteAddr() net.Addr             { return benchAddr{} }
+func (*benchConn) SetDeadline(time.Time) error      { return nil }
+func (*benchConn) SetReadDeadline(time.Time) error  { return nil }
+func (*benchConn) SetWriteDeadline(time.Time) error { return nil }
+
+type benchAddr struct{}
+
+func (benchAddr) Network() string { return "bench" }
+func (benchAddr) String() string  { return "bench" }
+
+func BenchmarkClientSendMessageShortLines(b *testing.B) {
+	line := "0123456789abcdef0123456789abcdef\r\n"
+	body := []byte(strings.Repeat(line, (1<<20)/len(line)))
+	benchmarkClientSendMessage(b, body)
+}
+
+func BenchmarkClientSendMessageLongLines(b *testing.B) {
+	line := strings.Repeat("a", 990) + "\r\n"
+	body := []byte(strings.Repeat(line, (1<<20)/len(line)))
+	benchmarkClientSendMessage(b, body)
+}
+
+func benchmarkClientSendMessage(b *testing.B, body []byte) {
+	b.Helper()
+
+	conn := &benchConn{
+		replies: []byte("250 ok\r\n250 ok\r\n354 go\r\n250 ok\r\n"),
+	}
+	client := NewClient(conn)
+	msg := &Message{
+		From:       "a@example.com",
+		Recipients: []string{"r@example.com"},
+		Subject:    "bench",
+		Body:       body,
+	}
+
+	b.ReportAllocs()
+	b.SetBytes(int64(len(body)))
+	for b.Loop() {
+		conn.pos = 0
+		// Keep the reply buffer indices at their base so this benchmark isolates
+		// message assembly; block 17/30 track reply-buffer reuse separately.
+		client.inStart = 0
+		client.inEnd = 0
+		if err := client.SendMessage(msg); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkAuditSend(b *testing.B) {
+	b.Run("ShortMessage", func(b *testing.B) {
+		benchmarkClientSendMessage(b, []byte("hello world\r\n"))
+	})
+	b.Run("ManyLineBreaks", func(b *testing.B) {
+		benchmarkClientSendMessage(b, bytes.Repeat([]byte("x\r\n"), 1<<15))
+	})
+	b.Run("LongLines", func(b *testing.B) {
+		line := strings.Repeat("a", 990) + "\r\n"
+		benchmarkClientSendMessage(b, []byte(strings.Repeat(line, (1<<20)/len(line))))
+	})
+}
+
+type benchServeConn struct {
+	srv  *Server
+	conn net.Conn
+	done chan error
+}
+
+func (r *benchServeConn) run() {
+	r.done <- r.srv.ServeConn(context.Background(), r.conn)
+}
+
+func BenchmarkClientServerSendMessage(b *testing.B) {
+	serverConn, clientConn := net.Pipe()
+	b.Cleanup(func() {
+		if err := serverConn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			b.Logf("close server conn: %v", err)
+		}
+		if err := clientConn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			b.Logf("close client conn: %v", err)
+		}
+	})
+
+	srv := NewServer(ServerConfig{
+		Timeout: 5 * time.Second,
+		Handler: HandlerFunc(func(_ context.Context, _ Envelope, data io.Reader) error {
+			_, err := io.Copy(io.Discard, data)
+			return err
+		}),
+	})
+	runner := &benchServeConn{srv: srv, conn: serverConn, done: make(chan error, 1)}
+	go runner.run()
+
+	client := NewClient(clientConn, ClientConfig{Timeout: 5 * time.Second})
+	if err := client.ReadGreeting(); err != nil {
+		b.Fatalf("ReadGreeting: %v", err)
+	}
+
+	if err := client.Ehlo("bench"); err != nil {
+		b.Fatalf("Ehlo: %v", err)
+	}
+
+	msg := &Message{
+		From:       "a@example.com",
+		Recipients: []string{"r@example.com"},
+		Subject:    "bench",
+		Body:       []byte("hello world\r\n"),
+	}
+
+	b.ReportAllocs()
+	b.SetBytes(int64(len(msg.Body)))
+	for b.Loop() {
+		if err := client.SendMessage(msg); err != nil {
+			b.Fatal(err)
+		}
+	}
+
+	if err := client.Quit(); err != nil {
+		b.Fatalf("Quit: %v", err)
+	}
+
+	if err := <-runner.done; err != nil {
+		b.Fatalf("ServeConn: %v", err)
+	}
+}
+
+func benchmarkClientServerSend(b *testing.B, body []byte, handler MessageHandler) {
+	b.Helper()
+
+	serverConn, clientConn := net.Pipe()
+	defer func() {
+		if err := serverConn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			b.Logf("close server conn: %v", err)
+		}
+		if err := clientConn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			b.Logf("close client conn: %v", err)
+		}
+	}()
+
+	srv := NewServer(ServerConfig{
+		Timeout:        5 * time.Second,
+		MaxMessageSize: 2 << 20,
+		Handler:        handler,
+	})
+	runner := &benchServeConn{srv: srv, conn: serverConn, done: make(chan error, 1)}
+	go runner.run()
+
+	client := NewClient(clientConn, ClientConfig{Timeout: 5 * time.Second})
+	if err := client.ReadGreeting(); err != nil {
+		b.Fatalf("ReadGreeting: %v", err)
+	}
+
+	if err := client.Ehlo("bench"); err != nil {
+		b.Fatalf("Ehlo: %v", err)
+	}
+
+	msg := &Message{
+		From:       "a@example.com",
+		Recipients: []string{"r@example.com"},
+		Subject:    "bench",
+		Body:       body,
+	}
+
+	b.ReportAllocs()
+	b.SetBytes(int64(len(body)))
+	for b.Loop() {
+		if err := client.SendMessage(msg); err != nil {
+			b.Fatal(err)
+		}
+	}
+
+	if err := client.Quit(); err != nil {
+		b.Fatalf("Quit: %v", err)
+	}
+
+	if err := <-runner.done; err != nil {
+		b.Fatalf("ServeConn: %v", err)
+	}
+}
+
+func BenchmarkClientServerTransactions(b *testing.B) {
+	ioHandler := HandlerFunc(func(_ context.Context, _ Envelope, data io.Reader) error {
+		_, err := io.Copy(io.Discard, data)
+		return err
+	})
+
+	small := []byte("hello world\r\n")
+	line := strings.Repeat("a", 70) + "\r\n"
+	large := []byte(strings.Repeat(line, (1<<20)/len(line)))
+
+	b.Run("Small/nil-handler", func(b *testing.B) {
+		benchmarkClientServerSend(b, small, nil)
+	})
+	b.Run("Small/io-copy", func(b *testing.B) {
+		benchmarkClientServerSend(b, small, ioHandler)
+	})
+	b.Run("1MiB/nil-handler", func(b *testing.B) {
+		benchmarkClientServerSend(b, large, nil)
+	})
+	b.Run("1MiB/io-copy", func(b *testing.B) {
+		benchmarkClientServerSend(b, large, ioHandler)
+	})
 }

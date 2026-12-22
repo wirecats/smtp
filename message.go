@@ -14,7 +14,12 @@ type Header struct {
 // treat mail data as opaque bytes and do not parse MIME or RFC 5322 messages.
 // EncodeMessage and Client.SendMessage normalize body line endings to CRLF and
 // reject CR/LF injection in envelope and header values without allocating
-// hidden buffers.
+// hidden buffers. From (unless empty) and every recipient are validated as
+// RFC 5321 mailboxes before a transaction starts. Header folding and MIME
+// encoding are not performed: every
+// encoded header or normalized body line must be at most 998 octets excluding
+// CRLF (otherwise ValidateMessage/MessageLength/EncodeMessage return
+// ErrLimitExceeded). Non-ASCII header values require the WithSMTPUTF8 option.
 type Message struct {
 	From       string
 	Recipients []string

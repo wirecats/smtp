@@ -2,7 +2,13 @@
 
 GOLANGCI_LINT ?= golangci-lint
 
-.PHONY: lint lint-fix lint-config fmt
+.PHONY: test bench lint lint-fix lint-config fmt
+
+test:
+	go test -count=1 ./...
+
+bench:
+	go test -run '^$$' -bench . -benchmem ./...
 
 lint:
 	$(GOLANGCI_LINT) run --config=.golangci.yml ./...

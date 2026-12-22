@@ -406,8 +406,7 @@ func (c *testClient) readReply() error {
 			return err
 		}
 
-		n := copy(c.buf, c.buf[consumed:])
-		c.buf = c.buf[:n]
+		c.buf = c.buf[consumed:]
 		return nil
 	}
 }

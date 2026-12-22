@@ -366,3 +366,11 @@ return nil, err
 ```
 
 Using `errors.Join` is permitted when combining more than two errors.
+
+## 12. Prefer the `bytes` package over hand-written byte scans
+
+Before writing a manual byte search, check the standard `bytes` package. When semantics match (for example
+`IndexByte`, `LastIndexByte`, `Cut`, `Equal`, `HasPrefix`, `HasSuffix`), prefer the standard operation because it is
+clearer and returns slices/indexes without allocating. Keep a specialized loop when it validates the input in the same
+pass, computes a length, or maintains state across reads/chunks. Verify hot-path changes for correctness, allocations
+over a whole series of calls, and speed on several characteristic input sizes.

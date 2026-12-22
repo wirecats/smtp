@@ -42,6 +42,16 @@ var (
 	// Command.Command.
 	ErrUnsupported = errors.New("smtp: unsupported")
 
+	// ErrStartTLSUnavailable is returned by Client.StartTLS when the server did
+	// not advertise STARTTLS in the latest successful EHLO reply.
+	ErrStartTLSUnavailable = errors.New("smtp: STARTTLS unavailable")
+
+	// ErrDeliveryUnknown is returned (wrapped) by Client DATA/Message methods
+	// when the terminating dot was sent but the server's final reply was not
+	// received. The message may or may not have been accepted; retrying can
+	// create a duplicate.
+	ErrDeliveryUnknown = errors.New("smtp: delivery outcome unknown")
+
 	// ErrMessageTooLarge is returned by a server MessageHandler's data reader
 	// when the decoded message exceeds ServerConfig.MaxMessageSize. The server
 	// drains the remaining DATA stream and replies with 552.

@@ -1,20 +1,28 @@
 package smtp
 
+import "bytes"
+
 // Decoder decodes SMTP commands, replies, and streaming DATA from
 // caller-owned buffers. The zero value is ready for use. A single Decoder is
 // not safe for concurrent mutation; independent decoders may be used
 // concurrently.
 type Decoder struct {
-	encoder Encoder
+	syntax
 
-	state   uint8
-	lineLen int
+	smtpUTF8 bool
+	state    uint8
+	lineLen  int
 }
 
 // NewDecoder returns a ready-to-use Decoder. Its zero value is also ready for
 // use.
-func NewDecoder() *Decoder {
-	return &Decoder{}
+func NewDecoder(opts ...Option) *Decoder {
+	var cfg codecOptions
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+
+	return &Decoder{smtpUTF8: cfg.smtpUTF8}
 }
 
 // parseParams parses space-separated ESMTP parameters into the supplied
@@ -36,28 +44,11 @@ func (d *Decoder) parseParams(cmd *Command, rest []byte, params []Parameter) err
 			return ErrInvalidSyntax
 		}
 
-		eq := -1
-		for i, x := range token {
-			if x == '=' {
-				eq = i
-				break
-			}
-		}
+		key, value, hasValue := bytes.Cut(token, []byte("="))
+		if hasValue && len(value) == 0 {
+			clear(params[:n])
 
-		key := token
-		value := []byte(nil)
-		hasValue := false
-
-		if eq >= 0 {
-			key = token[:eq]
-			value = token[eq+1:]
-			hasValue = true
-
-			if len(value) == 0 {
-				clear(params[:n])
-
-				return ErrInvalidSyntax
-			}
+			return ErrInvalidSyntax
 		}
 
 		if len(key) == 0 {
@@ -74,7 +65,7 @@ func (d *Decoder) parseParams(cmd *Command, rest []byte, params []Parameter) err
 			}
 
 			if i == 0 {
-				if !d.encoder.isAlnum(x) {
+				if !d.isAlnum(x) {
 					clear(params[:n])
 
 					return ErrInvalidSyntax
@@ -83,7 +74,7 @@ func (d *Decoder) parseParams(cmd *Command, rest []byte, params []Parameter) err
 				continue
 			}
 
-			if !d.encoder.isAlnum(x) && x != '-' {
+			if !d.isAlnum(x) && x != '-' {
 				clear(params[:n])
 
 				return ErrInvalidSyntax
@@ -133,8 +124,8 @@ func (d *Decoder) parseParams(cmd *Command, rest []byte, params []Parameter) err
 }
 
 // parseEnvelope parses "FROM:<path> [params]" or "TO:<path> [params]" into c.
-func (d *Decoder) parseEnvelope(cmd *Command, arg []byte, prefix string, allowNull bool, params []Parameter) error {
-	if len(arg) < len(prefix) || !d.encoder.lowerEq(arg[:len(prefix)], prefix) {
+func (d *Decoder) parseEnvelope(cmd *Command, arg []byte, prefix string, allowNull, allowPostmaster bool, params []Parameter) error {
+	if len(arg) < len(prefix) || !d.equalFold(arg[:len(prefix)], prefix) {
 		return ErrInvalidSyntax
 	}
 
@@ -145,6 +136,7 @@ func (d *Decoder) parseEnvelope(cmd *Command, arg []byte, prefix string, allowNu
 
 	inQuote := false
 	escaped := false
+	inLiteral := false
 	closeIdx := -1
 
 	for i := 1; i < len(rest); i++ {
@@ -167,13 +159,24 @@ func (d *Decoder) parseEnvelope(cmd *Command, arg []byte, prefix string, allowNu
 			continue
 		}
 
-		if x == '"' {
-			inQuote = true
+		if inLiteral {
+			if x == ']' {
+				inLiteral = false
+			}
+
 			continue
 		}
 
-		if x == '>' {
+		switch x {
+		case '"':
+			inQuote = true
+		case '[':
+			inLiteral = true
+		case '>':
 			closeIdx = i
+		}
+
+		if closeIdx >= 0 {
 			break
 		}
 	}
@@ -187,8 +190,8 @@ func (d *Decoder) parseEnvelope(cmd *Command, arg []byte, prefix string, allowNu
 		if !allowNull {
 			return ErrInvalidSyntax
 		}
-	} else {
-		if err := d.encoder.validateMailboxBytes(inner); err != nil {
+	} else if !allowPostmaster || !d.equalFold(inner, "POSTMASTER") {
+		if err := d.validateMailboxBytes(inner, d.smtpUTF8); err != nil {
 			return err
 		}
 	}
@@ -346,7 +349,23 @@ func (d *Decoder) DecodeData(dst, src []byte) (consumed, written int, done bool,
 				continue
 			}
 
-			return consumed, written, false, ErrInvalidSyntax
+			if x == '\n' {
+				return consumed, written, false, ErrInvalidSyntax
+			}
+
+			if d.lineLen >= MaxDataLine-2 {
+				return consumed, written, false, ErrLimitExceeded
+			}
+
+			if written >= len(dst) {
+				return consumed, written, false, ErrBufferTooSmall
+			}
+
+			dst[written] = x
+			written++
+			consumed++
+			d.lineLen++
+			d.state = dataStateLine
 
 		case dataStateDotCR:
 			if x != '\n' {
@@ -431,123 +450,107 @@ func (d *Decoder) DecodeCommand(src []byte, dst *Command, params []Parameter) (i
 	}
 
 	line := src[:contentLen]
-	kwEnd := 0
-	for kwEnd < len(line) && line[kwEnd] != ' ' {
-		kwEnd++
-	}
-
-	if kwEnd < 4 {
+	word, arg, hasArg := bytes.Cut(line, []byte(" "))
+	if len(word) < 4 {
 		return 0, ErrInvalidSyntax
 	}
 
-	for i := 0; i < kwEnd; i++ {
-		if line[i] >= 0x80 {
+	for _, x := range word {
+		if x >= 0x80 {
 			return 0, ErrUnsupported
 		}
 
-		if !d.encoder.isAlpha(line[i]) {
+		if !d.isAlpha(x) {
 			return 0, ErrInvalidSyntax
 		}
 	}
 
-	hasArg := kwEnd < len(line)
-	var arg []byte
-
-	if hasArg {
-		if kwEnd+1 >= len(line) {
-			return 0, ErrInvalidSyntax
-		}
-
-		rest := line[kwEnd+1:]
-		if len(rest) == 0 || rest[0] == ' ' {
-			return 0, ErrInvalidSyntax
-		}
-
-		arg = rest
+	if hasArg && (len(arg) == 0 || arg[0] == ' ') {
+		return 0, ErrInvalidSyntax
 	}
 
-	dst.Command = line[:kwEnd]
+	dst.Command = word
 
 	var err error
 
 	switch {
-	case d.encoder.commandIs(dst.Command, EHLO[:]), d.encoder.commandIs(dst.Command, HELO[:]):
+	case d.equalFold(dst.Command, "EHLO"), d.equalFold(dst.Command, "HELO"):
 		if !hasArg {
 			err = ErrInvalidSyntax
 			break
 		}
 
-		err = d.encoder.validateDomainBytes(arg)
+		err = d.validateDomainBytes(arg, false)
 		if err == nil {
 			dst.Argument = arg
 		}
 
-	case d.encoder.commandIs(dst.Command, MAIL[:]):
+	case d.equalFold(dst.Command, "MAIL"):
 		if !hasArg {
 			err = ErrInvalidSyntax
 			break
 		}
 
-		err = d.parseEnvelope(dst, arg, "FROM:", true, params)
+		err = d.parseEnvelope(dst, arg, "FROM:", true, false, params)
 
-	case d.encoder.commandIs(dst.Command, RCPT[:]):
+	case d.equalFold(dst.Command, "RCPT"):
 		if !hasArg {
 			err = ErrInvalidSyntax
 			break
 		}
 
-		err = d.parseEnvelope(dst, arg, "TO:", false, params)
+		err = d.parseEnvelope(dst, arg, "TO:", false, true, params)
 
-	case d.encoder.commandIs(dst.Command, DATA[:]), d.encoder.commandIs(dst.Command, RSET[:]),
-		d.encoder.commandIs(dst.Command, QUIT[:]), d.encoder.commandIs(dst.Command, STARTTLS[:]):
+	case d.equalFold(dst.Command, "DATA"), d.equalFold(dst.Command, "RSET"),
+		d.equalFold(dst.Command, "QUIT"), d.equalFold(dst.Command, "STARTTLS"):
 		if hasArg {
 			err = ErrInvalidSyntax
 		}
 
-	case d.encoder.commandIs(dst.Command, VRFY[:]), d.encoder.commandIs(dst.Command, EXPN[:]):
+	case d.equalFold(dst.Command, "VRFY"), d.equalFold(dst.Command, "EXPN"):
 		if !hasArg {
 			err = ErrInvalidSyntax
 			break
 		}
 
-		err = d.encoder.validateText(arg)
+		err = d.validateText(arg)
 		if err == nil {
 			dst.Argument = arg
 		}
 
-	case d.encoder.commandIs(dst.Command, HELP[:]), d.encoder.commandIs(dst.Command, NOOP[:]):
+	case d.equalFold(dst.Command, "HELP"), d.equalFold(dst.Command, "NOOP"):
 		if hasArg {
-			err = d.encoder.validateText(arg)
+			err = d.validateText(arg)
 			if err == nil {
 				dst.Argument = arg
 			}
 		}
 
-	case d.encoder.commandIs(dst.Command, AUTH[:]):
+	case d.equalFold(dst.Command, "AUTH"):
 		if !hasArg {
 			err = ErrInvalidSyntax
 			break
 		}
 
-		err = d.encoder.validateText(arg)
+		err = d.validateText(arg)
 		if err == nil {
 			dst.Argument = arg
 		}
 
-	case d.encoder.commandIs(dst.Command, BDAT[:]):
+	case d.equalFold(dst.Command, "BDAT"):
 		if !hasArg {
 			err = ErrInvalidSyntax
 			break
 		}
 
-		err = d.encoder.validateBDATArgumentBytes(arg)
+		err = d.validateBDATArgumentBytes(arg)
 		if err == nil {
 			dst.Argument = arg
 		}
 
 	default:
 		if hasArg {
-			err = d.encoder.validateText(arg)
+			err = d.validateText(arg)
 			if err == nil {
 				dst.Argument = arg
 			}
@@ -643,7 +646,7 @@ func (d *Decoder) DecodeReply(src []byte, dst *Reply, lines []ReplyLine) (int, e
 		}
 
 		contentLen := lf - 1
-		if contentLen < 4 {
+		if contentLen < 3 {
 			err = ErrInvalidSyntax
 			break
 		}
@@ -661,20 +664,24 @@ func (d *Decoder) DecodeReply(src []byte, dst *Reply, lines []ReplyLine) (int, e
 		}
 
 		code := int(line[0]-'0')*100 + int(line[1]-'0')*10 + int(line[2]-'0')
-		if !d.encoder.validCode(code) {
+		if !d.validCode(code) {
 			err = ErrInvalidSyntax
 			break
 		}
 
-		delim := line[3]
-		if delim != ' ' && delim != '-' {
-			err = ErrInvalidSyntax
-			break
-		}
+		delim := byte(' ')
+		text := line[3:]
+		if contentLen > 3 {
+			delim = line[3]
+			if delim != ' ' && delim != '-' {
+				err = ErrInvalidSyntax
+				break
+			}
 
-		text := line[4:]
-		if err = d.encoder.validateReplyTextBytes(text); err != nil {
-			break
+			text = line[4:]
+			if err = d.validateReplyTextBytes(text); err != nil {
+				break
+			}
 		}
 
 		if count == 0 {

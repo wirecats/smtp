@@ -1,7 +1,9 @@
 package smtp
 
-// Recognized SMTP command words. These fixed-size byte arrays are read-only
-// package values; callers must not modify the returned slices.
+// Recognized SMTP command words as fixed-size byte arrays. Callers must treat
+// them as read-only. Internal parsing comparisons use ASCII string literals, so
+// mutating these variables does not change codec recognition; use EHLO[:] for
+// a []byte view when constructing commands.
 var (
 	EHLO     = [4]byte{'E', 'H', 'L', 'O'}
 	HELO     = [4]byte{'H', 'E', 'L', 'O'}

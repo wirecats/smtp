@@ -21,6 +21,9 @@ func TestDecoder(t *testing.T) {
 		{"dot unstuff", "..hello\r\n.\r\n", ".hello\r\n", 0},
 		{"dot only line", "..\r\n.\r\n", ".\r\n", 0},
 		{"dot after line", "one\r\n..two\r\n.\r\n", "one\r\n.two\r\n", 0},
+		{"single leading dot compat", ".x\r\n.\r\n", "x\r\n", 0},
+		{"single leading dot after line", "one\r\n.x\r\n.\r\n", "one\r\nx\r\n", 0},
+		{"stuffed dot stays", "..x\r\n.\r\n", ".x\r\n", 0},
 		{"dot inside", "a.b\r\n.\r\n", "a.b\r\n", 0},
 		{"trailing next command", "hello\r\n.\r\nQUIT\r\n", "hello\r\n", 10},
 		{"tab and high", "a\t \xff\r\n.\r\n", "a\t \xff\r\n", 0},
@@ -273,7 +276,6 @@ func TestDecoderErrors(t *testing.T) {
 		{"bare lf line", "a\r\nb\n.\r\n", ErrInvalidSyntax},
 		{"bare cr line", "a\rb\r\n", ErrInvalidSyntax},
 		{"cr not lf", "\rX\r\n", ErrInvalidSyntax},
-		{"dot malformed", ".x\r\n", ErrInvalidSyntax},
 		{"dot lf", ".\n", ErrInvalidSyntax},
 		{"dot cr not lf", ".\rX", ErrInvalidSyntax},
 		{"line too long", string(tooLongLine) + ".\r\n", ErrLimitExceeded},
@@ -357,5 +359,112 @@ func TestNewDecoder(t *testing.T) {
 	consumed, err := dec.DecodeCommand([]byte("NOOP\r\n"), &cmd, nil)
 	if err != nil || consumed != len("NOOP\r\n") {
 		t.Fatalf("DecodeCommand = (%d, %v)", consumed, err)
+	}
+}
+
+func TestBytesParserCompatibility(t *testing.T) {
+	var dec Decoder
+	params := make([]Parameter, 4)
+	var cmd Command
+
+	valid := []struct {
+		wire       string
+		wantParams []Parameter
+	}{
+		{
+			wire:       "MAIL FROM:<a@b> SMTPUTF8\r\n",
+			wantParams: []Parameter{{Key: []byte("SMTPUTF8"), HasValue: false}},
+		},
+		{
+			wire:       "MAIL FROM:<a@b> SIZE=123\r\n",
+			wantParams: []Parameter{{Key: []byte("SIZE"), Value: []byte("123"), HasValue: true}},
+		},
+		{
+			wire:       "NOOP x\r\n",
+			wantParams: nil,
+		},
+	}
+
+	for _, tc := range valid {
+		consumed, err := dec.DecodeCommand([]byte(tc.wire), &cmd, params)
+		if err != nil || consumed != len(tc.wire) {
+			t.Fatalf("DecodeCommand(%q) = (%d, %v)", tc.wire, consumed, err)
+		}
+
+		if len(cmd.Params) != len(tc.wantParams) {
+			t.Fatalf("DecodeCommand(%q) params=%v, want %v", tc.wire, cmd.Params, tc.wantParams)
+		}
+
+		for i := range tc.wantParams {
+			if !bytes.Equal(cmd.Params[i].Key, tc.wantParams[i].Key) ||
+				!bytes.Equal(cmd.Params[i].Value, tc.wantParams[i].Value) ||
+				cmd.Params[i].HasValue != tc.wantParams[i].HasValue {
+				t.Fatalf("DecodeCommand(%q) param %d = %+v, want %+v", tc.wire, i, cmd.Params[i], tc.wantParams[i])
+			}
+
+			if !tc.wantParams[i].HasValue && cmd.Params[i].Value != nil {
+				t.Fatalf("DecodeCommand(%q) param %d Value=%q, want nil", tc.wire, i, cmd.Params[i].Value)
+			}
+		}
+	}
+
+	invalid := []struct {
+		wire    string
+		wantErr error
+	}{
+		{"MAIL FROM:<a@b> SIZE=\r\n", ErrInvalidSyntax},
+		{"MAIL FROM:<a@b> =123\r\n", ErrInvalidSyntax},
+		{"MAIL FROM:<a@b> X=1=2\r\n", ErrInvalidSyntax},
+		{"MAIL FROM:<a@b> X=\xff\r\n", ErrUnsupported},
+		{"MAIL FROM:<a@b> X\xff=1\r\n", ErrUnsupported},
+		{"NOOP \r\n", ErrInvalidSyntax},
+		{"NOOP  x\r\n", ErrInvalidSyntax},
+		{"NOX\r\n", ErrInvalidSyntax},
+		{"NO\xffP\r\n", ErrUnsupported},
+	}
+
+	for _, tc := range invalid {
+		consumed, err := dec.DecodeCommand([]byte(tc.wire), &cmd, params)
+		if consumed != 0 || !errors.Is(err, tc.wantErr) {
+			t.Fatalf("DecodeCommand(%q) = (%d, %v), want (0, %v)", tc.wire, consumed, err, tc.wantErr)
+		}
+	}
+
+	// Decoded slices alias the input buffer and reflect later in-place changes.
+	src := []byte("MAIL FROM:<a@example.com> SIZE=123 X=1\r\n")
+	consumed, err := dec.DecodeCommand(src, &cmd, params)
+	if err != nil || consumed != len(src) {
+		t.Fatalf("alias DecodeCommand = (%d, %v)", consumed, err)
+	}
+
+	src[0] = 'm'
+	if string(cmd.Command) != "mAIL" {
+		t.Fatalf("Command does not alias input: %q", cmd.Command)
+	}
+
+	pathAt := bytes.Index(src, []byte("a@example.com"))
+	src[pathAt] = 'z'
+	if string(cmd.Path) != "z@example.com" {
+		t.Fatalf("Path does not alias input: %q", cmd.Path)
+	}
+
+	valueAt := bytes.Index(src, []byte("123"))
+	src[valueAt] = '9'
+	if string(cmd.Params[0].Value) != "923" {
+		t.Fatalf("Parameter.Value does not alias input: %q", cmd.Params[0].Value)
+	}
+
+	// Last '@' selection still works for quoted local parts containing '@'.
+	var enc Encoder
+	dst := make([]byte, MaxCommandLine)
+	quoted := Command{Command: MAIL[:], Path: []byte("\"u@v\"@example.org")}
+	n, err := enc.EncodeCommand(dst, &quoted)
+	if err != nil {
+		t.Fatalf("EncodeCommand quoted address: %v", err)
+	}
+
+	consumed, err = dec.DecodeCommand(dst[:n], &cmd, params)
+	if err != nil || consumed != n || string(cmd.Path) != "\"u@v\"@example.org" {
+		t.Fatalf("DecodeCommand quoted address = (%d, %q, %v)", consumed, cmd.Path, err)
 	}
 }

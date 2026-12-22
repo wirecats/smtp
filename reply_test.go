@@ -18,6 +18,8 @@ func TestDecodeReply(t *testing.T) {
 	}{
 		{"single", "250 OK\r\n", 250, []string{"OK"}, 0},
 		{"single empty text", "250 \r\n", 250, []string{""}, 0},
+		{"bare code", "250\r\n", 250, []string{""}, 0},
+		{"multiline bare final", "250-first\r\n250\r\n", 250, []string{"first", ""}, 0},
 		{"single tab text", "250 a\tb\r\n", 250, []string{"a\tb"}, 0},
 		{"greeting", "220 mail.example ESMTP\r\n", 220, []string{"mail.example ESMTP"}, 0},
 		{"data ready", "354 Start mail input\r\n", 354, []string{"Start mail input"}, 0},
@@ -134,7 +136,7 @@ func TestDecodeReplyErrors(t *testing.T) {
 		{"bare lf", "250 OK\n", ErrInvalidSyntax},
 		{"bare cr mid", "250 O\rK\r\n", ErrInvalidSyntax},
 		{"blank line", "\r\n", ErrInvalidSyntax},
-		{"too short", "250\r\n", ErrInvalidSyntax},
+		{"too short bare code", "25\r\n", ErrInvalidSyntax},
 		{"too short delimiter", "25 \r\n", ErrInvalidSyntax},
 		{"non digit first", "A50 OK\r\n", ErrInvalidSyntax},
 		{"non digit second", "2A0 OK\r\n", ErrInvalidSyntax},

@@ -1,7 +1,5 @@
 package smtp
 
-import "slices"
-
 const (
 	dataStateLineStart uint8 = iota
 	dataStateLine
@@ -16,477 +14,43 @@ const (
 // not safe for concurrent mutation; independent encoders may be used
 // concurrently.
 type Encoder struct {
+	syntax
+
 	inLine    bool
 	afterCR   bool
 	prefixDot bool
 	done      bool
 	termPos   uint8
 	lineLen   int
+	smtpUTF8  bool
+}
+
+// Option configures an Encoder or Decoder created by NewEncoder or NewDecoder.
+type Option func(*codecOptions)
+
+type codecOptions struct {
+	smtpUTF8 bool
+}
+
+// WithSMTPUTF8 enables or disables RFC 6531 UTF-8 validation of envelope
+// addresses and message header values. It is disabled by default (ASCII only).
+func WithSMTPUTF8(enabled bool) Option {
+	return func(o *codecOptions) {
+		o.smtpUTF8 = enabled
+	}
 }
 
 // NewEncoder returns a ready-to-use Encoder. Its zero value is also ready for
 // use.
-func NewEncoder() *Encoder {
-	return &Encoder{}
-}
-
-// lowerEq compares b with an uppercase ASCII literal, ignoring ASCII case.
-func (*Encoder) lowerEq(b []byte, upper string) bool {
-	if len(b) != len(upper) {
-		return false
+func NewEncoder(opts ...Option) *Encoder {
+	var cfg codecOptions
+	for _, opt := range opts {
+		opt(&cfg)
 	}
 
-	for i := range b {
-		x := b[i]
-		if x >= 'a' && x <= 'z' {
-			x -= 'a' - 'A'
-		}
-
-		if x != upper[i] {
-			return false
-		}
+	return &Encoder{
+		smtpUTF8: cfg.smtpUTF8,
 	}
-
-	return true
-}
-
-// commandIs compares a command word with an uppercase command literal.
-func (*Encoder) commandIs(b, upper []byte) bool {
-	if len(b) != len(upper) {
-		return false
-	}
-
-	for i := range b {
-		x := b[i]
-		if x >= 'a' && x <= 'z' {
-			x -= 'a' - 'A'
-		}
-
-		if x != upper[i] {
-			return false
-		}
-	}
-
-	return true
-}
-
-func (*Encoder) isAlpha(b byte) bool {
-	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
-}
-
-func (*Encoder) isDigit(b byte) bool {
-	return b >= '0' && b <= '9'
-}
-
-func (e *Encoder) isAlnum(b byte) bool {
-	return e.isAlpha(b) || e.isDigit(b)
-}
-
-func (e *Encoder) isAtext(b byte) bool {
-	if e.isAlnum(b) {
-		return true
-	}
-
-	switch b {
-	case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '/', '=', '?',
-		'^', '_', '`', '{', '|', '}', '~':
-		return true
-	}
-
-	return false
-}
-
-// validateText validates printable ASCII text used in command arguments.
-func (*Encoder) validateText(b []byte) error {
-	for i, x := range b {
-		if x >= 0x80 {
-			return ErrUnsupported
-		}
-
-		if x == '\r' || x == '\n' {
-			return ErrInvalidSyntax
-		}
-
-		if i == 0 && x == ' ' {
-			return ErrInvalidSyntax
-		}
-
-		if x == '\t' {
-			continue
-		}
-
-		if x < 0x20 || x == 0x7f {
-			return ErrInvalidSyntax
-		}
-	}
-
-	return nil
-}
-
-func (*Encoder) validCode(code int) bool {
-	if code < 200 || code > 599 {
-		return false
-	}
-
-	if (code/10)%10 > 5 {
-		return false
-	}
-
-	return true
-}
-
-func (*Encoder) validateReplyTextBytes(b []byte) error {
-	for _, x := range b {
-		if x >= 0x80 {
-			return ErrUnsupported
-		}
-
-		if x == '\r' || x == '\n' {
-			return ErrInvalidSyntax
-		}
-
-		if x == '\t' {
-			continue
-		}
-
-		if x < 0x20 || x == 0x7f {
-			return ErrInvalidSyntax
-		}
-	}
-
-	return nil
-}
-
-func (e *Encoder) validateAddressLiteralBytes(inner []byte) error {
-	if len(inner) == 0 {
-		return ErrInvalidSyntax
-	}
-
-	if len(inner) >= 5 && e.lowerEq(inner[:5], "IPV6:") {
-		v := inner[5:]
-		if len(v) == 0 {
-			return ErrInvalidSyntax
-		}
-
-		hasColon := false
-		for _, x := range v {
-			if x >= 0x80 {
-				return ErrUnsupported
-			}
-
-			switch {
-			case x >= '0' && x <= '9',
-				x >= 'a' && x <= 'f',
-				x >= 'A' && x <= 'F',
-				x == '.',
-				x == ':':
-				if x == ':' {
-					hasColon = true
-				}
-			default:
-				return ErrInvalidSyntax
-			}
-		}
-
-		if !hasColon {
-			return ErrInvalidSyntax
-		}
-
-		return nil
-	}
-
-	colon := -1
-	for i, x := range inner {
-		if x >= 0x80 {
-			return ErrUnsupported
-		}
-
-		if x == ':' {
-			colon = i
-			break
-		}
-	}
-
-	if colon >= 0 {
-		tag := inner[:colon]
-		if len(tag) == 0 {
-			return ErrInvalidSyntax
-		}
-
-		if len(tag) > 63 {
-			return ErrLimitExceeded
-		}
-
-		for i, x := range tag {
-			if x == '-' {
-				if i == 0 || i == len(tag)-1 {
-					return ErrInvalidSyntax
-				}
-
-				continue
-			}
-
-			if !e.isAlnum(x) {
-				return ErrInvalidSyntax
-			}
-		}
-
-		content := inner[colon+1:]
-		if len(content) == 0 {
-			return ErrInvalidSyntax
-		}
-
-		for _, x := range content {
-			if x >= 0x80 {
-				return ErrUnsupported
-			}
-
-			if x < 33 || x > 126 || x == '[' || x == '\\' || x == ']' {
-				return ErrInvalidSyntax
-			}
-		}
-
-		return nil
-	}
-
-	parts := 0
-	for pos := 0; pos < len(inner); {
-		start := pos
-		value := 0
-
-		for pos < len(inner) && inner[pos] != '.' {
-			x := inner[pos]
-			if x >= 0x80 {
-				return ErrUnsupported
-			}
-
-			if !e.isDigit(x) {
-				return ErrInvalidSyntax
-			}
-
-			if pos-start >= 3 {
-				return ErrInvalidSyntax
-			}
-
-			value = value*10 + int(x-'0')
-			if value > 255 {
-				return ErrInvalidSyntax
-			}
-
-			pos++
-		}
-
-		if pos == start {
-			return ErrInvalidSyntax
-		}
-
-		parts++
-		if parts > 4 {
-			return ErrInvalidSyntax
-		}
-
-		if pos == len(inner) {
-			break
-		}
-
-		pos++
-		if pos == len(inner) {
-			return ErrInvalidSyntax
-		}
-	}
-
-	if parts != 4 {
-		return ErrInvalidSyntax
-	}
-
-	return nil
-}
-
-// validateDomainBytes validates an RFC 5321 Domain or address-literal.
-func (e *Encoder) validateDomainBytes(d []byte) error {
-	if len(d) == 0 {
-		return ErrInvalidSyntax
-	}
-
-	if len(d) > MaxDomain {
-		return ErrLimitExceeded
-	}
-
-	if d[0] == '[' {
-		if d[len(d)-1] != ']' {
-			return ErrInvalidSyntax
-		}
-
-		return e.validateAddressLiteralBytes(d[1 : len(d)-1])
-	}
-
-	labelStart := 0
-	for i := 0; i <= len(d); i++ {
-		if i != len(d) && d[i] != '.' {
-			continue
-		}
-
-		label := d[labelStart:i]
-		if len(label) == 0 {
-			return ErrInvalidSyntax
-		}
-
-		if len(label) > 63 {
-			return ErrLimitExceeded
-		}
-
-		for j, x := range label {
-			if x >= 0x80 {
-				return ErrUnsupported
-			}
-
-			if x == '-' {
-				if j == 0 || j == len(label)-1 {
-					return ErrInvalidSyntax
-				}
-
-				continue
-			}
-
-			if !e.isAlnum(x) {
-				return ErrInvalidSyntax
-			}
-		}
-
-		labelStart = i + 1
-	}
-
-	return nil
-}
-
-// validateMailboxBytes validates an RFC 5321 Mailbox without surrounding angle
-// brackets.
-func (e *Encoder) validateMailboxBytes(mb []byte) error {
-	if len(mb) == 0 {
-		return ErrInvalidSyntax
-	}
-
-	if len(mb)+2 > MaxPathLength {
-		return ErrLimitExceeded
-	}
-
-	at := -1
-	for i, m := range slices.Backward(mb) {
-		if m == '@' {
-			at = i
-			break
-		}
-	}
-
-	if at <= 0 || at == len(mb)-1 {
-		return ErrInvalidSyntax
-	}
-
-	local := mb[:at]
-	domain := mb[at+1:]
-
-	if len(local) > MaxLocalPart {
-		return ErrLimitExceeded
-	}
-
-	if len(domain) > MaxDomain {
-		return ErrLimitExceeded
-	}
-
-	if local[0] == '"' {
-		if len(local) < 2 || local[len(local)-1] != '"' {
-			return ErrInvalidSyntax
-		}
-
-		for i := 1; i < len(local)-1; i++ {
-			x := local[i]
-			if x == '\\' {
-				i++
-				if i >= len(local)-1 {
-					return ErrInvalidSyntax
-				}
-
-				x = local[i]
-				if x >= 0x80 {
-					return ErrUnsupported
-				}
-
-				if x < 0x20 || x > 0x7e {
-					return ErrInvalidSyntax
-				}
-
-				continue
-			}
-
-			if x >= 0x80 {
-				return ErrUnsupported
-			}
-
-			if x < 0x20 || x == 0x7f || x == '"' {
-				return ErrInvalidSyntax
-			}
-		}
-	} else {
-		for pos := 0; pos < len(local); {
-			start := pos
-			for pos < len(local) && local[pos] != '.' {
-				x := local[pos]
-				if x >= 0x80 {
-					return ErrUnsupported
-				}
-
-				if !e.isAtext(x) {
-					return ErrInvalidSyntax
-				}
-
-				pos++
-			}
-
-			if pos == start {
-				return ErrInvalidSyntax
-			}
-
-			if pos == len(local) {
-				break
-			}
-
-			pos++
-			if pos == len(local) {
-				return ErrInvalidSyntax
-			}
-		}
-	}
-
-	return e.validateDomainBytes(domain)
-}
-
-func (e *Encoder) validateBDATArgumentBytes(arg []byte) error {
-	pos := 0
-	digits := 0
-
-	for pos < len(arg) && e.isDigit(arg[pos]) {
-		pos++
-		digits++
-	}
-
-	if digits == 0 || digits > 20 {
-		return ErrInvalidSyntax
-	}
-
-	if pos == len(arg) {
-		return nil
-	}
-
-	if arg[pos] != ' ' {
-		return ErrInvalidSyntax
-	}
-
-	pos++
-	if len(arg)-pos != 4 || !e.lowerEq(arg[pos:], "LAST") {
-		return ErrInvalidSyntax
-	}
-
-	return nil
 }
 
 // writeCommand writes the already validated c into dst and returns the number
@@ -503,7 +67,7 @@ func (e *Encoder) writeCommand(dst []byte, c *Command) int {
 	}
 
 	switch {
-	case e.commandIs(c.Command, MAIL[:]):
+	case e.equalFold(c.Command, "MAIL"):
 		pos += copy(dst[pos:], " FROM:<")
 		pos += copy(dst[pos:], c.Path)
 		dst[pos] = '>'
@@ -521,7 +85,7 @@ func (e *Encoder) writeCommand(dst []byte, c *Command) int {
 			}
 		}
 
-	case e.commandIs(c.Command, RCPT[:]):
+	case e.equalFold(c.Command, "RCPT"):
 		pos += copy(dst[pos:], " TO:<")
 		pos += copy(dst[pos:], c.Path)
 		dst[pos] = '>'
@@ -539,8 +103,8 @@ func (e *Encoder) writeCommand(dst []byte, c *Command) int {
 			}
 		}
 
-	case e.commandIs(c.Command, DATA[:]), e.commandIs(c.Command, RSET[:]),
-		e.commandIs(c.Command, QUIT[:]), e.commandIs(c.Command, STARTTLS[:]):
+	case e.equalFold(c.Command, "DATA"), e.equalFold(c.Command, "RSET"),
+		e.equalFold(c.Command, "QUIT"), e.equalFold(c.Command, "STARTTLS"):
 
 	default:
 		if len(c.Argument) > 0 {
@@ -594,49 +158,30 @@ func (*Encoder) writeReply(dst []byte, r *Reply) int {
 }
 
 // ValidateHeaderName reports whether name is a valid RFC 5322 header field name.
-func (*Encoder) ValidateHeaderName(name string) error {
-	if name == "" {
-		return ErrInvalidSyntax
-	}
-
-	for i := 0; i < len(name); i++ {
-		b := name[i]
-		if b < 33 || b > 126 || b == ':' {
-			return ErrInvalidSyntax
-		}
-	}
-
-	return nil
+func (e *Encoder) ValidateHeaderName(name string) error {
+	return e.validateHeaderName(name)
 }
 
 // ValidateHeaderValue reports whether value is safe as a message header or envelope value.
-func (*Encoder) ValidateHeaderValue(value string) error {
-	for i := 0; i < len(value); i++ {
-		b := value[i]
-		if b == '\r' || b == '\n' || b == 0x7f {
-			return ErrInvalidSyntax
-		}
-
-		if b < 0x20 && b != '\t' {
-			return ErrInvalidSyntax
-		}
-	}
-
-	return nil
+// With SMTPUTF8 disabled, non-ASCII bytes are rejected with ErrUnsupported;
+// with SMTPUTF8 enabled, valid UTF-8 is accepted.
+func (e *Encoder) ValidateHeaderValue(value string) error {
+	return e.validateHeaderValue(value, e.smtpUTF8)
 }
 
 // ValidateDomain reports whether domain is a valid RFC 5321 Domain or
 // address-literal. It returns ErrInvalidSyntax, ErrLimitExceeded, or
 // ErrUnsupported on failure.
 func (e *Encoder) ValidateDomain(domain string) error {
-	return e.validateDomainBytes([]byte(domain))
+	return e.validateDomainBytes([]byte(domain), e.smtpUTF8)
 }
 
 // ValidateMailbox reports whether mailbox is a valid RFC 5321 Mailbox without
-// surrounding angle brackets. It returns ErrInvalidSyntax, ErrLimitExceeded, or
+// surrounding angle brackets. Source routes (A-d-l ":" Mailbox) are rejected
+// with ErrInvalidSyntax. It returns ErrInvalidSyntax, ErrLimitExceeded, or
 // ErrUnsupported on failure.
 func (e *Encoder) ValidateMailbox(mailbox string) error {
-	return e.validateMailboxBytes([]byte(mailbox))
+	return e.validateMailboxBytes([]byte(mailbox), e.smtpUTF8)
 }
 
 // ValidateAddressLiteral reports whether literal is a valid RFC 5321
@@ -678,25 +223,67 @@ func (e *Encoder) ValidateReplyCode(code int) error {
 	return nil
 }
 
-// ValidateMessage validates the message envelope fields, subject, and headers.
-// It rejects CR/LF injection and invalid header names with ErrInvalidSyntax.
+// ValidateMessage validates the message envelope fields, subject, headers, and
+// encoded physical line lengths. From (unless empty for the null reverse path)
+// and every recipient must be valid RFC 5321 mailboxes; invalid paths return
+// ErrInvalidSyntax/ErrLimitExceeded/ErrUnsupported before any SMTP transaction
+// begins. CR/LF injection and invalid header names return ErrInvalidSyntax, and
+// any encoded header or normalized body line exceeding MaxDataLine-2 octets
+// (998, excluding CRLF) returns ErrLimitExceeded. Header folding and MIME
+// encoding are not performed; callers must keep each header or body line within
+// the limit or encode/fold values themselves.
 func (e *Encoder) ValidateMessage(m *Message) error {
 	if m == nil {
 		return ErrInvalidArgument
 	}
 
+	maxLine := MaxDataLine - 2
+
 	if err := e.ValidateHeaderValue(m.From); err != nil {
 		return err
+	}
+
+	if m.From != "" {
+		if err := e.validateMailboxBytes([]byte(m.From), e.smtpUTF8); err != nil {
+			return err
+		}
+	}
+
+	if m.From != "" && len("From: ")+len(m.From) > maxLine {
+		return ErrLimitExceeded
 	}
 
 	for _, recipient := range m.Recipients {
 		if err := e.ValidateHeaderValue(recipient); err != nil {
 			return err
 		}
+
+		if err := e.validateMailboxBytes([]byte(recipient), e.smtpUTF8); err != nil {
+			return err
+		}
+	}
+
+	if len(m.Recipients) > 0 {
+		lineLen := len("To: ")
+		for i, recipient := range m.Recipients {
+			if i > 0 {
+				lineLen += 2
+			}
+
+			lineLen += len(recipient)
+		}
+
+		if lineLen > maxLine {
+			return ErrLimitExceeded
+		}
 	}
 
 	if err := e.ValidateHeaderValue(m.Subject); err != nil {
 		return err
+	}
+
+	if m.Subject != "" && len("Subject: ")+len(m.Subject) > maxLine {
+		return ErrLimitExceeded
 	}
 
 	for i := range m.Headers {
@@ -708,9 +295,69 @@ func (e *Encoder) ValidateMessage(m *Message) error {
 		if err := e.ValidateHeaderValue(h.Value); err != nil {
 			return err
 		}
+
+		if len(h.Name)+2+len(h.Value) > maxLine {
+			return ErrLimitExceeded
+		}
+	}
+
+	for pos := 0; pos < len(m.Body); {
+		lineEnd, next := e.nextBodyLine(m.Body, pos)
+		if lineEnd-pos > maxLine {
+			return ErrLimitExceeded
+		}
+
+		pos = next
 	}
 
 	return nil
+}
+
+// encodeSimpleReply encodes a single-line reply from a string without creating
+// a byte slice copy of text.
+func (e *Encoder) encodeSimpleReply(dst []byte, code int, text string) (int, error) {
+	if !e.validCode(code) {
+		return 0, ErrInvalidSyntax
+	}
+
+	for i := 0; i < len(text); i++ {
+		x := text[i]
+		if x >= 0x80 {
+			return 0, ErrUnsupported
+		}
+
+		if x == '\r' || x == '\n' {
+			return 0, ErrInvalidSyntax
+		}
+
+		if x == '\t' {
+			continue
+		}
+
+		if x < 0x20 || x == 0x7f {
+			return 0, ErrInvalidSyntax
+		}
+	}
+
+	n := len(text) + 6
+	if n > MaxReplyLine {
+		return 0, ErrLimitExceeded
+	}
+
+	if len(dst) < n {
+		return 0, ErrBufferTooSmall
+	}
+
+	const digitBytes = "0123456789"
+
+	dst[0] = digitBytes[(code/100)%10]
+	dst[1] = digitBytes[(code/10)%10]
+	dst[2] = digitBytes[code%10]
+	dst[3] = ' '
+	copy(dst[4:], text)
+	dst[4+len(text)] = '\r'
+	dst[5+len(text)] = '\n'
+	return n, nil
 }
 
 // CommandLength validates cmd and returns the exact encoded byte length,
@@ -738,21 +385,21 @@ func (e *Encoder) CommandLength(c *Command) (int, error) {
 	total := len(c.Command)
 
 	switch {
-	case e.commandIs(c.Command, EHLO[:]), e.commandIs(c.Command, HELO[:]):
+	case e.equalFold(c.Command, "EHLO"), e.equalFold(c.Command, "HELO"):
 		if len(c.Argument) == 0 {
 			return 0, ErrInvalidSyntax
 		}
 
-		if err := e.validateDomainBytes(c.Argument); err != nil {
+		if err := e.validateDomainBytes(c.Argument, false); err != nil {
 			return 0, err
 		}
 
 		total += 1 + len(c.Argument)
 
-	case e.commandIs(c.Command, MAIL[:]), e.commandIs(c.Command, RCPT[:]):
-		if e.commandIs(c.Command, MAIL[:]) {
+	case e.equalFold(c.Command, "MAIL"), e.equalFold(c.Command, "RCPT"):
+		if e.equalFold(c.Command, "MAIL") {
 			if len(c.Path) > 0 {
-				if err := e.validateMailboxBytes(c.Path); err != nil {
+				if err := e.validateMailboxBytes(c.Path, e.smtpUTF8); err != nil {
 					return 0, err
 				}
 			}
@@ -763,8 +410,10 @@ func (e *Encoder) CommandLength(c *Command) (int, error) {
 				return 0, ErrInvalidSyntax
 			}
 
-			if err := e.validateMailboxBytes(c.Path); err != nil {
-				return 0, err
+			if !e.equalFold(c.Path, "POSTMASTER") {
+				if err := e.validateMailboxBytes(c.Path, e.smtpUTF8); err != nil {
+					return 0, err
+				}
 			}
 
 			total += len(" TO:") + 2 + len(c.Path)
@@ -819,7 +468,7 @@ func (e *Encoder) CommandLength(c *Command) (int, error) {
 			}
 		}
 
-	case e.commandIs(c.Command, VRFY[:]), e.commandIs(c.Command, EXPN[:]), e.commandIs(c.Command, AUTH[:]):
+	case e.equalFold(c.Command, "VRFY"), e.equalFold(c.Command, "EXPN"), e.equalFold(c.Command, "AUTH"):
 		if len(c.Argument) == 0 {
 			return 0, ErrInvalidSyntax
 		}
@@ -830,7 +479,7 @@ func (e *Encoder) CommandLength(c *Command) (int, error) {
 
 		total += 1 + len(c.Argument)
 
-	case e.commandIs(c.Command, BDAT[:]):
+	case e.equalFold(c.Command, "BDAT"):
 		if len(c.Argument) == 0 {
 			return 0, ErrInvalidSyntax
 		}
@@ -841,7 +490,7 @@ func (e *Encoder) CommandLength(c *Command) (int, error) {
 
 		total += 1 + len(c.Argument)
 
-	case e.commandIs(c.Command, HELP[:]), e.commandIs(c.Command, NOOP[:]):
+	case e.equalFold(c.Command, "HELP"), e.equalFold(c.Command, "NOOP"):
 		if len(c.Argument) > 0 {
 			if err := e.validateText(c.Argument); err != nil {
 				return 0, err
@@ -850,8 +499,8 @@ func (e *Encoder) CommandLength(c *Command) (int, error) {
 			total += 1 + len(c.Argument)
 		}
 
-	case e.commandIs(c.Command, DATA[:]), e.commandIs(c.Command, RSET[:]),
-		e.commandIs(c.Command, QUIT[:]), e.commandIs(c.Command, STARTTLS[:]):
+	case e.equalFold(c.Command, "DATA"), e.equalFold(c.Command, "RSET"),
+		e.equalFold(c.Command, "QUIT"), e.equalFold(c.Command, "STARTTLS"):
 		if len(c.Argument) > 0 {
 			return 0, ErrInvalidSyntax
 		}
@@ -948,32 +597,10 @@ func (e *Encoder) MessageLength(m *Message) (int, error) {
 	}
 
 	bodyLen := 0
-	bodyWrote := false
-	endsCRLF := false
-	for i := 0; i < len(m.Body); i++ {
-		b := m.Body[i]
-		switch b {
-		case '\r':
-			if i+1 < len(m.Body) && m.Body[i+1] == '\n' {
-				i++
-			}
-
-			bodyLen += 2
-			bodyWrote = true
-			endsCRLF = true
-		case '\n':
-			bodyLen += 2
-			bodyWrote = true
-			endsCRLF = true
-		default:
-			bodyLen++
-			bodyWrote = true
-			endsCRLF = false
-		}
-	}
-
-	if bodyWrote && !endsCRLF {
-		bodyLen += 2
+	for pos := 0; pos < len(m.Body); {
+		lineEnd, next := e.nextBodyLine(m.Body, pos)
+		bodyLen += lineEnd - pos + 2
+		pos = next
 	}
 
 	return total + bodyLen, nil
@@ -1077,32 +704,11 @@ func (e *Encoder) EncodeMessage(dst []byte, m *Message) (int, error) {
 
 	out = append(out, '\r', '\n')
 
-	bodyWrote := false
-	endsCRLF := false
-	for i := 0; i < len(m.Body); i++ {
-		b := m.Body[i]
-		switch b {
-		case '\r':
-			if i+1 < len(m.Body) && m.Body[i+1] == '\n' {
-				i++
-			}
-
-			out = append(out, '\r', '\n')
-			bodyWrote = true
-			endsCRLF = true
-		case '\n':
-			out = append(out, '\r', '\n')
-			bodyWrote = true
-			endsCRLF = true
-		default:
-			out = append(out, b)
-			bodyWrote = true
-			endsCRLF = false
-		}
-	}
-
-	if bodyWrote && !endsCRLF {
+	for pos := 0; pos < len(m.Body); {
+		lineEnd, next := e.nextBodyLine(m.Body, pos)
+		out = append(out, m.Body[pos:lineEnd]...)
 		out = append(out, '\r', '\n')
+		pos = next
 	}
 
 	return len(out), nil
@@ -1290,7 +896,8 @@ func (e *Encoder) EncodeData(dst, src []byte, final bool) (consumed, written int
 	return consumed, written, true, nil
 }
 
-// Reset prepares e for a new message and clears all state.
+// Reset prepares e for a new message and clears incremental DATA state
+// without changing the SMTPUTF8 setting.
 func (e *Encoder) Reset() {
-	*e = Encoder{}
+	*e = Encoder{smtpUTF8: e.smtpUTF8}
 }
