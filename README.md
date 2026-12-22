@@ -1,8 +1,9 @@
 # smtp
 
 Transport-independent RFC 5321 SMTP wire syntax for Go 1.27+, with
-caller-owned memory and zero-allocation codecs, plus reusable `Client` and
-`Server` libraries.
+caller-owned memory and zero-allocation `Encoder`/`Decoder` codecs, plus
+optional `Client` and `Server` session libraries built on top of them. The
+codecs are the primary API; `Client` and `Server` are secondary conveniences.
 
 Module path: `github.com/wirecats/smtp` (neutral placeholder; package is at the
 module root).
@@ -13,65 +14,7 @@ module root).
 go get github.com/wirecats/smtp@latest
 ```
 
-## Runnable examples
-
-- [`example/server`](example/server) — development SMTP server using `smtp.NewServer`
-- [`example/client`](example/client) — development SMTP client using `smtp.NewClient`
-
-Each directory has its own README with flags and run instructions.
-
-## Quick start
-
-### Server
-
-```go
-srv := smtp.NewServer(smtp.ServerConfig{
-Hostname: "localhost",
-Handler: smtp.HandlerFunc(func (_ context.Context, _ smtp.Envelope, data io.Reader) error {
-_, err := io.Copy(io.Discard, data)
-return err
-}),
-})
-
-err := srv.ListenAndServe(ctx, "127.0.0.1:2525")
-```
-
-`Serve(ctx, ln)` accepts connections on an existing `net.Listener`, and
-`ServeConn(ctx, conn)` handles one connection. The handler can return
-`&smtp.ReplyError{Code: 550, Text: "..."}` to reject a message.
-
-### Client
-
-```go
-c := smtp.NewClient(conn, smtp.ClientConfig{LocalName: "localhost"})
-defer c.Close()
-
-if err := c.ReadGreeting(); err != nil {
-return err
-}
-
-if err := c.Ehlo(""); err != nil {
-return err
-}
-
-if err := c.SendMessage(&smtp.Message{
-From:       "sender@example.com",
-Recipients: []string{"rcpt@example.com"},
-Subject:    "Test",
-Body:       []byte("Hello"),
-}); err != nil {
-return err
-}
-
-if err := c.Quit(); err != nil {
-return err
-}
-```
-
-There are also lower-level methods: `MailFrom`, `RcptTo`, `Data`, `Send`,
-`Helo`, `Noop`, `Rset`, `Exec`, `ReadReply`, `LastReply`.
-
-### Codecs
+## Quick start: Encoder and Decoder
 
 `Encoder` and `Decoder` are the codec contexts. Their zero values are ready for
 use; `NewEncoder()` and `NewDecoder()` are optional constructors returning
@@ -83,6 +26,92 @@ while `EncodeData` /
 `DecodeData` use the object's incremental DATA state (call `Reset` to start a
 new DATA stream). DTO types (`Command`, `Parameter`, `Reply`, `ReplyLine`,
 `Message`, `Header`) are plain data structs without methods.
+
+
+### Encode a command
+
+```go
+var enc smtp.Encoder
+wire := make([]byte, smtp.MaxCommandLine)
+cmd := smtp.Command{
+    Command: smtp.MAIL[:],
+    Path:    []byte("sender@example.com"),
+    Params: []smtp.Parameter{
+        {Key: []byte("SIZE"), Value: []byte("123"), HasValue: true},
+    },
+}
+
+n, err := enc.EncodeCommand(wire, &cmd)
+if err != nil {
+    return err
+}
+// wire[:n] == "MAIL FROM:<sender@example.com> SIZE=123\r\n"
+```
+
+Use `CommandLength(&cmd)` first when you need to size a destination buffer.
+`EncodeCommand` validates everything before writing, so on error `dst` is
+untouched. The same pattern applies to replies (`ReplyLength` then `EncodeReply`)
+and messages (`MessageLength` then `EncodeMessage`).
+
+### Decode a command
+
+```go
+var dec smtp.Decoder
+var cmd smtp.Command
+params := make([]smtp.Parameter, 8)
+
+src := []byte("MAIL FROM:<sender@example.com> SIZE=123\r\n")
+consumed, err := dec.DecodeCommand(src, &cmd, params)
+if err != nil {
+    return err
+}
+// consumed == len(src)
+// cmd.Command == []byte("MAIL"), cmd.Path == []byte("sender@example.com")
+// params[0].Key == []byte("SIZE"), params[0].Value == []byte("123")
+```
+
+Decoded fields and parameters are views into `src` (zero copies); keep the
+input buffer unchanged while using them. `len(params)` bounds the number of
+ESMTP parameters; if it is too small DecodeCommand returns
+`ErrDescriptorExhausted` without consuming input. For network streams, append
+bytes to your buffer and retry on `ErrIncomplete` (consumed is zero).
+
+### Replies
+
+```go
+var reply smtp.Reply
+lines := make([]smtp.ReplyLine, 16)
+consumed, err := dec.DecodeReply(src, &reply, lines)
+// reply.Code is the first code; reply.Lines are physical lines (views into src)
+// Encode a reply:
+dst := make([]byte, smtp.MaxReplyLine)
+n, err := enc.EncodeReply(dst, &smtp.Reply{Code: 250, Text: []byte("2.0.0 OK")})
+```
+
+### Streaming DATA
+
+```go
+var enc smtp.Encoder
+dst := make([]byte, 4096)
+consumed, written, done, err := enc.EncodeData(dst, srcChunk, false)
+// dot-stuffing is applied; handle ErrBufferTooSmall using consumed/written
+// and retry with remaining input/same final flag; finish with final=true:
+_, written, done, err = enc.EncodeData(dst, nil, true)
+```
+
+`DecodeData` is the inverse incremental state machine:
+
+```go
+var dec smtp.Decoder
+consumed, written, done, err := dec.DecodeData(outChunk, wireChunk)
+```
+
+It dot-unstuffs DATA, detects the terminating `.CRLF` line, and returns `done`
+without consuming bytes after the terminator. Both streaming codecs keep state
+inside the `Encoder`/`Decoder`; call `Reset()` (or `Reset` after an error) before
+starting a new DATA stream. Zero values are ready to use, so `NewEncoder()` /
+`NewDecoder()` are optional; pass `WithSMTPUTF8(true)` to enable RFC 6531 UTF-8
+validation for envelope paths and message headers.
 
 | Method                                                                                 | Purpose                                                               |
 |----------------------------------------------------------------------------------------|-----------------------------------------------------------------------|
@@ -125,7 +154,69 @@ session semantics in `Client`/`Server` (see below). Codecs validate UTF-8
 envelope/header content only when `WithSMTPUTF8(true)` is passed to `NewEncoder`/`NewDecoder`. MIME/RFC 5322
 parsing, DNS, delivery queues, DKIM, SPF, and persistence are out of scope.
 
-### Client
+## Runnable examples
+
+- [`example/server`](example/server) — development SMTP server using `smtp.NewServer`
+- [`example/client`](example/client) — development SMTP client using `smtp.NewClient`
+
+Each directory has its own README with flags and run instructions.
+
+## Client and Server (secondary API)
+
+These session helpers are built on the codecs and handle connection framing,
+extensions, timeouts, and recovery. They are optional: use the codecs above for
+wire-level SMTP syntax without a session.
+
+### Server quick start
+
+```go
+srv := smtp.NewServer(smtp.ServerConfig{
+Hostname: "localhost",
+Handler: smtp.HandlerFunc(func (_ context.Context, _ smtp.Envelope, data io.Reader) error {
+_, err := io.Copy(io.Discard, data)
+return err
+}),
+})
+
+err := srv.ListenAndServe(ctx, "127.0.0.1:2525")
+```
+
+`Serve(ctx, ln)` accepts connections on an existing `net.Listener`, and
+`ServeConn(ctx, conn)` handles one connection. The handler can return
+`&smtp.ReplyError{Code: 550, Text: "..."}` to reject a message.
+
+### Client quick start
+
+```go
+c := smtp.NewClient(conn, smtp.ClientConfig{LocalName: "localhost"})
+defer c.Close()
+
+if err := c.ReadGreeting(); err != nil {
+return err
+}
+
+if err := c.Ehlo(""); err != nil {
+return err
+}
+
+if err := c.SendMessage(&smtp.Message{
+From:       "sender@example.com",
+Recipients: []string{"rcpt@example.com"},
+Subject:    "Test",
+Body:       []byte("Hello"),
+}); err != nil {
+return err
+}
+
+if err := c.Quit(); err != nil {
+return err
+}
+```
+
+There are also lower-level methods: `MailFrom`, `RcptTo`, `Data`, `Send`,
+`Helo`, `Noop`, `Rset`, `Exec`, `ReadReply`, `LastReply`.
+
+### Client API
 
 `NewClient(conn net.Conn, cfg ...ClientConfig) *Client`
 
@@ -262,7 +353,7 @@ Encoder. `Client.SendMessage` uses the same validation before starting MAIL and
 streams the same encoding directly into DATA without building a full message
 buffer in memory. Core codecs still treat mail data as opaque bytes.
 
-### Server
+### Server API
 
 `NewServer(cfg ...ServerConfig) *Server`
 
