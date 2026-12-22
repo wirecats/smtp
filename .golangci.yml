@@ -1,0 +1,176 @@
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+  modules-download-mode: readonly
+
+linters:
+  default: standard
+
+  enable:
+    # Code style and naming.
+    - revive
+    - gocritic
+    - misspell
+    - godot
+    - predeclared
+    - unconvert
+    - unparam
+    - usestdlibvars
+    - whitespace
+
+    # Error handling.
+    - errorlint
+    - nilerr
+    - nilnil
+    - errname
+
+    # Context and concurrency.
+    - contextcheck
+    - containedctx
+    - noctx
+    - durationcheck
+    - copyloopvar
+
+    # Security and correctness.
+    - gosec
+    - bodyclose
+    - sqlclosecheck
+    - rowserrcheck
+    - exhaustive
+    - makezero
+    - bidichk
+    - asciicheck
+    - gocheckcompilerdirectives
+
+    # Tests.
+    - testifylint
+
+    # Linter directives.
+    - nolintlint
+
+  settings:
+    errcheck:
+      check-type-assertions: true
+      check-blank: true
+
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment
+
+    staticcheck:
+      checks:
+        - all
+
+    revive:
+      severity: error
+      confidence: 0.8
+      enable-all-rules: false
+
+      rules:
+        # Documentation.
+        - name: exported
+          arguments:
+            - checkPrivateReceivers
+            - checkPublicInterface
+        - name: package-comments
+
+        # Naming conventions.
+        - name: var-naming
+        - name: receiver-naming
+        - name: import-alias-naming
+        - name: redundant-import-alias
+        - name: confusing-naming
+        - name: confusing-results
+
+        # Error conventions.
+        - name: error-naming
+        - name: error-return
+        - name: error-strings
+        - name: errorf
+
+        # Context conventions.
+        - name: context-as-argument
+        - name: context-keys-type
+
+        # Idiomatic Go.
+        - name: blank-imports
+        - name: dot-imports
+        - name: early-return
+        - name: empty-block
+        - name: increment-decrement
+        - name: indent-error-flow
+        - name: if-return
+        - name: range
+        - name: redefines-builtin-id
+        - name: superfluous-else
+        - name: time-naming
+        - name: unnecessary-stmt
+        - name: unreachable-code
+        - name: unused-parameter
+        - name: unused-receiver
+        - name: var-declaration
+        - name: bool-literal-in-expr
+        - name: use-any
+        - name: struct-tag
+        - name: atomic
+        - name: defer
+        - name: waitgroup-by-value
+
+    gocritic:
+      enabled-tags:
+        - diagnostic
+        - performance
+        - style
+
+    errorlint:
+      errorf: true
+      asserts: true
+      comparison: true
+
+    exhaustive:
+      check:
+        - switch
+
+    godot:
+      scope: declarations
+      capital: true
+      period: true
+
+    misspell:
+      locale: US
+
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+      allow-unused: false
+
+  exclusions:
+    generated: strict
+    warn-unused: true
+
+    rules:
+      - path: '_test\.go$'
+        linters:
+          - gosec
+          - unparam
+          - nilnil
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+
+  settings:
+    gofumpt:
+      extra:
+        group-params: true
+
+  exclusions:
+    generated: strict
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
