@@ -32,7 +32,7 @@ DATA state (call `Reset` to start a new DATA stream). DTO types (`Command`, `Par
 ```go
 enc := smtp.NewEncoder()
 cmd := smtp.Command{
-    Command: smtp.MAIL[:],
+    Command: smtp.MAIL,
     Path:    []byte("sender@example.com"),
     Params: []smtp.Parameter{
         {Key: []byte("SIZE"), Value: []byte("123"), HasValue: true},
@@ -157,14 +157,14 @@ validation for envelope paths and message headers.
 decode it is a view into `src` with the original case preserved. Encoding
 validates that the command word is alphabetic and emits it in uppercase.
 Unknown commands are represented directly by their `Command` bytes without an
-enum or classification step. Recognized command words are exported as
-fixed-size byte arrays for convenience (use `EHLO[:]` for a `[]byte` view):
+enum or classification step. Recognized command words are exported as `[]byte`
+slices ready for `Command.Command`:
 `EHLO`, `HELO`, `MAIL`,
 `RCPT`, `DATA`, `RSET`, `NOOP`, `QUIT`,
 `VRFY`, `EXPN`, `HELP`, `STARTTLS`, `AUTH`,
 `BDAT`. Treat them as read-only convention variables: codec parsing compares
 against ASCII string literals, so mutating them does not affect codec
-recognition, but `Client` uses these arrays when building outgoing commands.
+recognition, but `Client` uses these slices when building outgoing commands.
 
 `STARTTLS`, `AUTH`, `BDAT`/`CHUNKING`, `8BITMIME`, `SMTPUTF8`, and `DSN` have
 session semantics in `Client`/`Server` (see below). Codecs validate UTF-8

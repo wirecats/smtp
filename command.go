@@ -1,24 +1,23 @@
 package smtp
 
-// Recognized SMTP command words as fixed-size byte arrays. Callers must treat
-// them as read-only. Internal parsing comparisons use ASCII string literals, so
-// mutating these variables does not change codec recognition; use EHLO[:] for
-// a []byte view when constructing commands.
+// Recognized SMTP command words as byte slices ready for Command.Command.
+// Callers must treat them as read-only; internal parsing compares ASCII string
+// literals, while Client uses these slices when constructing outgoing commands.
 var (
-	EHLO     = [4]byte{'E', 'H', 'L', 'O'}
-	HELO     = [4]byte{'H', 'E', 'L', 'O'}
-	MAIL     = [4]byte{'M', 'A', 'I', 'L'}
-	RCPT     = [4]byte{'R', 'C', 'P', 'T'}
-	DATA     = [4]byte{'D', 'A', 'T', 'A'}
-	RSET     = [4]byte{'R', 'S', 'E', 'T'}
-	NOOP     = [4]byte{'N', 'O', 'O', 'P'}
-	QUIT     = [4]byte{'Q', 'U', 'I', 'T'}
-	VRFY     = [4]byte{'V', 'R', 'F', 'Y'}
-	EXPN     = [4]byte{'E', 'X', 'P', 'N'}
-	HELP     = [4]byte{'H', 'E', 'L', 'P'}
-	STARTTLS = [8]byte{'S', 'T', 'A', 'R', 'T', 'T', 'L', 'S'}
-	AUTH     = [4]byte{'A', 'U', 'T', 'H'}
-	BDAT     = [4]byte{'B', 'D', 'A', 'T'}
+	EHLO     = []byte("EHLO")
+	HELO     = []byte("HELO")
+	MAIL     = []byte("MAIL")
+	RCPT     = []byte("RCPT")
+	DATA     = []byte("DATA")
+	RSET     = []byte("RSET")
+	NOOP     = []byte("NOOP")
+	QUIT     = []byte("QUIT")
+	VRFY     = []byte("VRFY")
+	EXPN     = []byte("EXPN")
+	HELP     = []byte("HELP")
+	STARTTLS = []byte("STARTTLS")
+	AUTH     = []byte("AUTH")
+	BDAT     = []byte("BDAT")
 )
 
 // Parameter is one ESMTP parameter of MAIL FROM or RCPT TO. On decode, Key and

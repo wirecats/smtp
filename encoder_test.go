@@ -269,7 +269,7 @@ func TestNewEncoder(t *testing.T) {
 		t.Fatal("NewEncoder returned nil")
 	}
 
-	cmd := Command{Command: MAIL[:], Path: []byte("sender@example.com")}
+	cmd := Command{Command: MAIL, Path: []byte("sender@example.com")}
 	dst := make([]byte, MaxCommandLine)
 	n, err := enc.EncodeCommand(dst, &cmd)
 	if err != nil || n == 0 {
@@ -481,7 +481,7 @@ func TestSMTPUTF8Validation(t *testing.T) {
 	}
 
 	cmd := Command{
-		Command: MAIL[:],
+		Command: MAIL,
 		Path:    []byte("почта@пример.рф"),
 		Params:  []Parameter{{Key: []byte("SMTPUTF8")}},
 	}
@@ -587,7 +587,7 @@ func TestAddressLiteralValidation(t *testing.T) {
 		t.Fatalf("ValidateMailbox address literal = %v", err)
 	}
 
-	cmd := Command{Command: MAIL[:], Path: []byte("a@[tag:x>y]")}
+	cmd := Command{Command: MAIL, Path: []byte("a@[tag:x>y]")}
 	dst := make([]byte, MaxCommandLine)
 	n, err := enc.EncodeCommand(dst, &cmd)
 	if err != nil {
@@ -619,9 +619,9 @@ func TestAddressLiteralValidation(t *testing.T) {
 }
 
 func TestExportedCommandVarsDoNotBreakRecognition(t *testing.T) {
-	original := EHLO
+	original := EHLO[0]
 	t.Cleanup(func() {
-		EHLO = original
+		EHLO[0] = original
 	})
 	EHLO[0] = 'X'
 
@@ -667,13 +667,13 @@ func TestRFC5321Compatibility(t *testing.T) {
 
 	enc := NewEncoder()
 	dst := make([]byte, MaxCommandLine)
-	rcpt := Command{Command: RCPT[:], Path: []byte("Postmaster")}
+	rcpt := Command{Command: RCPT, Path: []byte("Postmaster")}
 	n, err := enc.EncodeCommand(dst, &rcpt)
 	if err != nil || string(dst[:n]) != "RCPT TO:<Postmaster>\r\n" {
 		t.Fatalf("EncodeCommand RCPT Postmaster = (%d, %q, %v)", n, dst[:n], err)
 	}
 
-	mail := Command{Command: MAIL[:], Path: []byte("Postmaster")}
+	mail := Command{Command: MAIL, Path: []byte("Postmaster")}
 	if _, err := enc.EncodeCommand(dst, &mail); !errors.Is(err, ErrInvalidSyntax) {
 		t.Fatalf("EncodeCommand MAIL Postmaster = %v, want ErrInvalidSyntax", err)
 	}

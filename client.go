@@ -281,7 +281,7 @@ func (c *Client) recoverTransaction(err error, healthy bool) error {
 }
 
 func (c *Client) executeMailFrom(from string, params []Parameter) (bool, error) {
-	cmd := Command{Command: MAIL[:], Path: []byte(from), Params: params}
+	cmd := Command{Command: MAIL, Path: []byte(from), Params: params}
 	healthy, err := c.execute(&cmd)
 	if err != nil {
 		return healthy, err
@@ -291,7 +291,7 @@ func (c *Client) executeMailFrom(from string, params []Parameter) (bool, error) 
 }
 
 func (c *Client) executeRcptTo(to string, params []Parameter) (bool, error) {
-	cmd := Command{Command: RCPT[:], Path: []byte(to), Params: params}
+	cmd := Command{Command: RCPT, Path: []byte(to), Params: params}
 	healthy, err := c.execute(&cmd)
 	if err != nil {
 		return healthy, err
@@ -429,7 +429,7 @@ func (c *Client) sendBDATChunk(data []byte, last bool) error {
 		arg += " LAST"
 	}
 
-	cmd := Command{Command: BDAT[:], Argument: []byte(arg)}
+	cmd := Command{Command: BDAT, Argument: []byte(arg)}
 	n, err := c.enc.EncodeCommand(c.out[:], &cmd)
 	if err != nil {
 		return err
@@ -514,7 +514,7 @@ func (c *Client) performAuthPlain(username, password string) error {
 	payload = append(payload, password...)
 
 	encoded := base64.StdEncoding.EncodeToString(payload)
-	cmd := Command{Command: AUTH[:], Argument: []byte("PLAIN " + encoded)}
+	cmd := Command{Command: AUTH, Argument: []byte("PLAIN " + encoded)}
 	healthy, err := c.execute(&cmd)
 	if err != nil {
 		if !healthy {
@@ -550,7 +550,7 @@ func (c *Client) performAuthPlain(username, password string) error {
 }
 
 func (c *Client) performAuthLogin(username, password string) error {
-	cmd := Command{Command: AUTH[:], Argument: []byte("LOGIN")}
+	cmd := Command{Command: AUTH, Argument: []byte("LOGIN")}
 	healthy, err := c.execute(&cmd)
 	if err != nil {
 		if !healthy {
@@ -785,7 +785,7 @@ func (c *Client) Ehlo(domain string) error {
 
 	c.capabilities = nil
 
-	cmd := Command{Command: EHLO[:], Argument: []byte(domain)}
+	cmd := Command{Command: EHLO, Argument: []byte(domain)}
 	if err := c.Exec(&cmd); err != nil {
 		return err
 	}
@@ -838,7 +838,7 @@ func (c *Client) StartTLS(config *tls.Config) error {
 		return ErrStartTLSUnavailable
 	}
 
-	cmd := Command{Command: STARTTLS[:]}
+	cmd := Command{Command: STARTTLS}
 	healthy, err := c.execute(&cmd)
 	if err != nil {
 		if !healthy {
@@ -891,7 +891,7 @@ func (c *Client) Helo(domain string) error {
 
 	c.capabilities = nil
 
-	cmd := Command{Command: HELO[:], Argument: []byte(domain)}
+	cmd := Command{Command: HELO, Argument: []byte(domain)}
 	if err := c.Exec(&cmd); err != nil {
 		return err
 	}
@@ -939,7 +939,7 @@ func (c *Client) AuthLogin(username, password string) error {
 
 // Noop sends NOOP and requires a 2xx reply.
 func (c *Client) Noop() error {
-	cmd := Command{Command: NOOP[:]}
+	cmd := Command{Command: NOOP}
 	if err := c.Exec(&cmd); err != nil {
 		return err
 	}
@@ -952,7 +952,7 @@ func (c *Client) Noop() error {
 func (c *Client) Rset() error {
 	c.capabilities = nil
 
-	cmd := Command{Command: RSET[:]}
+	cmd := Command{Command: RSET}
 	if err := c.Exec(&cmd); err != nil {
 		return err
 	}
@@ -977,7 +977,7 @@ func (c *Client) Data(r io.Reader) error {
 }
 
 func (c *Client) sendData(r io.Reader) (started, healthy bool, err error) {
-	cmd := Command{Command: DATA[:]}
+	cmd := Command{Command: DATA}
 	healthy, err = c.execute(&cmd)
 	if err != nil {
 		return false, healthy, err
@@ -1174,12 +1174,12 @@ func (c *Client) SendPipelined(from string, recipients []string, r io.Reader) er
 	}
 
 	commands := make([]Command, 0, len(recipients)+2)
-	commands = append(commands, Command{Command: MAIL[:], Path: []byte(from), Params: params})
+	commands = append(commands, Command{Command: MAIL, Path: []byte(from), Params: params})
 	for _, recipient := range recipients {
-		commands = append(commands, Command{Command: RCPT[:], Path: []byte(recipient)})
+		commands = append(commands, Command{Command: RCPT, Path: []byte(recipient)})
 	}
 
-	commands = append(commands, Command{Command: DATA[:]})
+	commands = append(commands, Command{Command: DATA})
 
 	if err := c.writePipelined(commands); err != nil {
 		return err
@@ -1272,7 +1272,7 @@ func (c *Client) SendMessage(msg *Message) error {
 		}
 	}
 
-	cmd := Command{Command: DATA[:]}
+	cmd := Command{Command: DATA}
 	healthy, err = c.execute(&cmd)
 	if err != nil {
 		return c.recoverTransaction(err, healthy)
@@ -1401,7 +1401,7 @@ func (c *Client) writeMessageContent(msg *Message) error {
 
 // Quit sends QUIT, requires reply code 221, and does not close the connection.
 func (c *Client) Quit() error {
-	cmd := Command{Command: QUIT[:]}
+	cmd := Command{Command: QUIT}
 	if err := c.Exec(&cmd); err != nil {
 		return err
 	}

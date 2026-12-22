@@ -457,7 +457,7 @@ func TestBytesParserCompatibility(t *testing.T) {
 	// Last '@' selection still works for quoted local parts containing '@'.
 	var enc Encoder
 	dst := make([]byte, MaxCommandLine)
-	quoted := Command{Command: MAIL[:], Path: []byte("\"u@v\"@example.org")}
+	quoted := Command{Command: MAIL, Path: []byte("\"u@v\"@example.org")}
 	n, err := enc.EncodeCommand(dst, &quoted)
 	if err != nil {
 		t.Fatalf("EncodeCommand quoted address: %v", err)

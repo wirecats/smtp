@@ -191,9 +191,9 @@ func TestAuditWire(t *testing.T) {
 	expected := make([]byte, 0, MaxCommandLine*3+len(dataWire))
 	cmdBuf := make([]byte, MaxCommandLine)
 	for _, cmd := range []*Command{
-		{Command: MAIL[:], Path: []byte("a@example.com")},
-		{Command: RCPT[:], Path: []byte("r@example.com")},
-		{Command: DATA[:]},
+		{Command: MAIL, Path: []byte("a@example.com")},
+		{Command: RCPT, Path: []byte("r@example.com")},
+		{Command: DATA},
 	} {
 		n, cmdErr := testEncoder.EncodeCommand(cmdBuf, cmd)
 		if cmdErr != nil {
