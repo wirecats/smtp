@@ -29,10 +29,10 @@ func dataBenchMessage(size int) []byte {
 	return buf.Bytes()
 }
 
-func BenchmarkEncodeCommandMail(b *testing.B) {
-	cmd := Command{
-		Command: []byte("MAIL"),
-		Path:    []byte("\"user name\"@example.com"),
+func BenchmarkEncodeCommandLineMail(b *testing.B) {
+	cmd := CommandLine{
+		Verb: []byte("MAIL"),
+		Path: []byte("\"user name\"@example.com"),
 		Params: []Parameter{
 			{Key: []byte("SIZE"), Value: []byte("123456"), HasValue: true},
 			{Key: []byte("BODY"), Value: []byte("8BITMIME"), HasValue: true},
@@ -42,7 +42,7 @@ func BenchmarkEncodeCommandMail(b *testing.B) {
 	dst := make([]byte, MaxCommandLine)
 	var n int
 	var err error
-	length, err := testEncoder.CommandLength(&cmd)
+	length, err := testEncoder.CommandLineLength(&cmd)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -50,18 +50,18 @@ func BenchmarkEncodeCommandMail(b *testing.B) {
 	b.ReportAllocs()
 	b.SetBytes(int64(length))
 	for b.Loop() {
-		n, err = testEncoder.EncodeCommand(dst, &cmd)
+		n, err = testEncoder.EncodeCommandLine(dst, &cmd)
 	}
 	benchInt = n
 	errBenchSink = err
 }
 
-func BenchmarkEncodeCommandNearLimit(b *testing.B) {
-	cmd := Command{Command: []byte("NOOP"), Argument: bytes.Repeat([]byte("a"), 505)}
+func BenchmarkEncodeCommandLineNearLimit(b *testing.B) {
+	cmd := CommandLine{Verb: []byte("NOOP"), Argument: bytes.Repeat([]byte("a"), 505)}
 	dst := make([]byte, MaxCommandLine)
 	var n int
 	var err error
-	length, err := testEncoder.CommandLength(&cmd)
+	length, err := testEncoder.CommandLineLength(&cmd)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -69,66 +69,66 @@ func BenchmarkEncodeCommandNearLimit(b *testing.B) {
 	b.ReportAllocs()
 	b.SetBytes(int64(length))
 	for b.Loop() {
-		n, err = testEncoder.EncodeCommand(dst, &cmd)
+		n, err = testEncoder.EncodeCommandLine(dst, &cmd)
 	}
 	benchInt = n
 	errBenchSink = err
 }
 
-func BenchmarkDecodeCommandMail(b *testing.B) {
+func BenchmarkDecodeCommandLineMail(b *testing.B) {
 	src := []byte("MAIL FROM:<\"user name\"@example.com> SIZE=123456 BODY=8BITMIME SMTPUTF8\r\n")
 	params := make([]Parameter, 4)
-	var cmd Command
+	var cmd CommandLine
 	cmdPtr := &cmd
 	var n int
 	var err error
 	b.ReportAllocs()
 	b.SetBytes(int64(len(src)))
 	for b.Loop() {
-		n, err = testDecoder.DecodeCommand(src, cmdPtr, params)
+		n, err = testDecoder.DecodeCommandLine(src, cmdPtr, params)
 	}
 	benchInt = n
 	errBenchSink = err
 }
 
-func BenchmarkDecodeCommandNearLimit(b *testing.B) {
+func BenchmarkDecodeCommandLineNearLimit(b *testing.B) {
 	src := []byte("NOOP " + string(bytes.Repeat([]byte("a"), 505)) + "\r\n")
-	var cmd Command
+	var cmd CommandLine
 	cmdPtr := &cmd
 	var n int
 	var err error
 	b.ReportAllocs()
 	b.SetBytes(int64(len(src)))
 	for b.Loop() {
-		n, err = testDecoder.DecodeCommand(src, cmdPtr, nil)
+		n, err = testDecoder.DecodeCommandLine(src, cmdPtr, nil)
 	}
 	benchInt = n
 	errBenchSink = err
 }
 
-func BenchmarkDecodeCommandMalformed(b *testing.B) {
+func BenchmarkDecodeCommandLineMalformed(b *testing.B) {
 	src := []byte("MAIL FROM:<bad> BAD=\r\n")
-	var cmd Command
+	var cmd CommandLine
 	cmdPtr := &cmd
 	var err error
 	b.ReportAllocs()
 	b.SetBytes(int64(len(src)))
 	for b.Loop() {
-		_, err = testDecoder.DecodeCommand(src, cmdPtr, nil)
+		_, err = testDecoder.DecodeCommandLine(src, cmdPtr, nil)
 	}
 	errBenchSink = err
 }
 
-func BenchmarkDecodeCommandInsufficientDescriptors(b *testing.B) {
+func BenchmarkDecodeCommandLineInsufficientDescriptors(b *testing.B) {
 	src := []byte("MAIL FROM:<a@b> A=1 B=2 C=3\r\n")
 	params := make([]Parameter, 2)
-	var cmd Command
+	var cmd CommandLine
 	cmdPtr := &cmd
 	var err error
 	b.ReportAllocs()
 	b.SetBytes(int64(len(src)))
 	for b.Loop() {
-		_, err = testDecoder.DecodeCommand(src, cmdPtr, params)
+		_, err = testDecoder.DecodeCommandLine(src, cmdPtr, params)
 	}
 	errBenchSink = err
 }
@@ -393,20 +393,20 @@ func BenchmarkReuseCommand(b *testing.B) {
 	src := []byte("RCPT TO:<postmaster@example.com> NOTIFY=FAILURE\r\n")
 	params := make([]Parameter, 2)
 	dst := make([]byte, MaxCommandLine)
-	var cmd Command
+	var cmd CommandLine
 	cmdPtr := &cmd
 	var written int
 	var err error
 	b.ReportAllocs()
 	b.SetBytes(int64(len(src)))
 	for b.Loop() {
-		*cmdPtr = Command{}
-		_, err = testDecoder.DecodeCommand(src, cmdPtr, params)
+		*cmdPtr = CommandLine{}
+		_, err = testDecoder.DecodeCommandLine(src, cmdPtr, params)
 		if err != nil {
 			b.Fatal(err)
 		}
 
-		written, err = testEncoder.EncodeCommand(dst, cmdPtr)
+		written, err = testEncoder.EncodeCommandLine(dst, cmdPtr)
 		if err != nil {
 			b.Fatal(err)
 		}

@@ -24,36 +24,37 @@ paths and message header values (disabled by default; ASCII only, non-ASCII
 returns `ErrUnsupported`). One-shot command/reply/message methods keep no
 incremental state between calls (only the codec configuration such as
 `WithSMTPUTF8`), while `EncodeData` / `DecodeData` use the object's incremental
-DATA state (call `Reset` to start a new DATA stream). DTO types (`Command`, `Parameter`, `Reply`, `ReplyLine`,
-`Message`, `Header`) are plain data structs without methods.
+DATA state (call `Reset` to start a new DATA stream). DTO types
+(`CommandLine`, `Parameter`, `Reply`, `ReplyLine`, `Message`, `Header`) are
+plain data structs without methods.
 
 ### Encode a command
 
 ```go
 enc := smtp.NewEncoder()
-cmd := smtp.Command{
-    Command: smtp.MAIL,
-    Path:    []byte("sender@example.com"),
+cmd := smtp.CommandLine{
+    Verb: smtp.CommandMAIL,
+    Path: []byte("sender@example.com"),
     Params: []smtp.Parameter{
         {Key: []byte("SIZE"), Value: []byte("123"), HasValue: true},
     },
 }
 
-size, err := enc.CommandLength(&cmd)
+size, err := enc.CommandLineLength(&cmd)
 if err != nil {
     return err
 }
 
 wire := make([]byte, size)
-n, err := enc.EncodeCommand(wire, &cmd)
+n, err := enc.EncodeCommandLine(wire, &cmd)
 if err != nil {
     return err
 }
 // n == size; wire[:n] == "MAIL FROM:<sender@example.com> SIZE=123\r\n"
 ```
 
-`CommandLength` validates the command and returns the exact encoded size
-including CRLF; `MaxCommandLine` is only the RFC upper bound. `EncodeCommand`
+`CommandLineLength` validates the command and returns the exact encoded size
+including CRLF; `MaxCommandLine` is only the RFC upper bound. `EncodeCommandLine`
 validates everything before writing, so on error `dst` is untouched. The same
 pattern applies to replies (`ReplyLength` then `EncodeReply`) and messages
 (`MessageLength` then `EncodeMessage`).
@@ -62,22 +63,22 @@ pattern applies to replies (`ReplyLength` then `EncodeReply`) and messages
 
 ```go
 dec := smtp.NewDecoder()
-var cmd smtp.Command
+var cmd smtp.CommandLine
 params := make([]smtp.Parameter, 8)
 
 src := []byte("MAIL FROM:<sender@example.com> SIZE=123\r\n")
-consumed, err := dec.DecodeCommand(src, &cmd, params)
+consumed, err := dec.DecodeCommandLine(src, &cmd, params)
 if err != nil {
     return err
 }
 // consumed == len(src)
-// cmd.Command == []byte("MAIL"), cmd.Path == []byte("sender@example.com")
+// cmd.Verb == []byte("MAIL"), cmd.Path == []byte("sender@example.com")
 // params[0].Key == []byte("SIZE"), params[0].Value == []byte("123")
 ```
 
 Decoded fields and parameters are views into `src` (zero copies); keep the
 input buffer unchanged while using them. `len(params)` bounds the number of
-ESMTP parameters; if it is too small DecodeCommand returns
+ESMTP parameters; if it is too small DecodeCommandLine returns
 `ErrDescriptorExhausted` without consuming input. For network streams, append
 bytes to your buffer and retry on `ErrIncomplete` (consumed is zero).
 
@@ -130,8 +131,8 @@ validation for envelope paths and message headers.
 
 | Method                                                                                 | Purpose                                                               |
 |----------------------------------------------------------------------------------------|-----------------------------------------------------------------------|
-| `(*Encoder).CommandLength(*Command) (int, error)`                                      | Exact encoded command length including CRLF.                          |
-| `(*Encoder).EncodeCommand(dst, *Command) (int, error)`                                 | Encode a command line; validates before writing, no partial writes.   |
+| `(*Encoder).CommandLineLength(*CommandLine) (int, error)`                                      | Exact encoded command length including CRLF.                          |
+| `(*Encoder).EncodeCommandLine(dst, *CommandLine) (int, error)`                         | Encode a command line; validates before writing, no partial writes.   |
 | `(*Encoder).ReplyLength(*Reply) (int, error)`                                          | Exact encoded reply length including CRLF.                            |
 | `(*Encoder).EncodeReply(dst, *Reply) (int, error)`                                     | Encode a single or multiline reply; no partial writes.                |
 | `(*Encoder).MessageLength(*Message) (int, error)`                                      | Exact encoded message length including normalized CRLF.               |
@@ -147,22 +148,22 @@ validation for envelope paths and message headers.
 | `(*Encoder).ValidateBDATArgument(string) error`                                        | Validate a `BDAT` chunk-size argument (with optional `LAST`).         |
 | `(*Encoder).ValidateReplyCode(int) error`                                              | Validate a 2xx-5xx SMTP reply code.                                   |
 | `(*Encoder).EncodeData(dst, src, final) (consumed, written int, done bool, err error)` | Incremental DATA encode with dot-stuffing and terminator.             |
-| `(*Decoder).DecodeCommand(src, *Command, []Parameter) (int, error)`                    | Decode one command line; `len(params)` bounds parameter descriptors.  |
+| `(*Decoder).DecodeCommandLine(src, *CommandLine, []Parameter) (int, error)`            | Decode one command line; `len(params)` bounds parameter descriptors.  |
 | `(*Decoder).DecodeReply(src, *Reply, []ReplyLine) (int, error)`                        | Decode one reply; `len(lines)` bounds physical lines.                 |
 | `(*Decoder).DecodeData(dst, src) (consumed, written int, done bool, err error)`        | Incremental DATA decode with dot-unstuffing and terminator detection. |
 | `(*Encoder).Reset()`, `(*Decoder).Reset()`                                             | Reset incremental DATA state without allocation.                      |
 
-`Command` fields: `Command []byte`, `Argument`, `Path`, `Params`.
-`Command` is the raw command word bytes (for example `[]byte("MAIL")`). On
+`CommandLine` fields: `Verb []byte`, `Argument`, `Path`, `Params`.
+`Verb` is the command word bytes (for example `[]byte("MAIL")`). On
 decode it is a view into `src` with the original case preserved. Encoding
 validates that the command word is alphabetic and emits it in uppercase.
-Unknown commands are represented directly by their `Command` bytes without an
+Unknown commands are represented directly by their `Verb` bytes without an
 enum or classification step. Recognized command words are exported as `[]byte`
-slices ready for `Command.Command`:
-`EHLO`, `HELO`, `MAIL`,
-`RCPT`, `DATA`, `RSET`, `NOOP`, `QUIT`,
-`VRFY`, `EXPN`, `HELP`, `STARTTLS`, `AUTH`,
-`BDAT`. Treat them as read-only convention variables: codec parsing compares
+slices ready for `CommandLine.Verb`:
+`CommandEHLO`, `CommandHELO`, `CommandMAIL`,
+`CommandRCPT`, `CommandDATA`, `CommandRSET`, `CommandNOOP`, `CommandQUIT`,
+`CommandVRFY`, `CommandEXPN`, `CommandHELP`, `CommandSTARTTLS`, `CommandAUTH`,
+`CommandBDAT`. Treat them as read-only convention variables: codec parsing compares
 against ASCII string literals, so mutating them does not affect codec
 recognition, but `Client` uses these slices when building outgoing commands.
 
@@ -250,7 +251,7 @@ UDP and other datagram transports are unsupported.
 `Capabilities`, `Supports`, `Noop`, `Rset`, `Quit`, `Close` (`Close` is
 idempotent).
 
-`Pipeline(commands ...*Command) ([]int, error)` encodes and sends commands in one
+`Pipeline(commands ...*CommandLine) ([]int, error)` encodes and sends commands in one
 batch and returns their reply codes. `SendPipelined(from, recipients, r)` sends
 `MAIL`, all `RCPT`, and `DATA` together (RFC 2920), reads replies up to `354`,
 then streams `r` as DATA content; it requires the server to advertise
@@ -406,7 +407,7 @@ session-level transport, framing/timeout, or DATA-stream errors. A single
 `MessageHandler` instance may be called concurrently for different connections
 and must be safe for concurrent use. Invalid `*ReplyError` values from a handler
 (nil, non-4xx/5xx codes, or invalid reply text) are logged and replaced by 451.
-Exported command-word variables (`EHLO`, `MAIL`, etc.) are treated as read-only
+Exported command-word variables (`CommandEHLO`, `CommandMAIL`, etc.) are treated as read-only
 conventions; codec recognition uses ASCII string literals internally, so mutating
 them does not change codec parsing, though `Client` uses them to build outgoing
 commands.
@@ -475,7 +476,7 @@ independent of how the input is split across reads.
 
 | Data                                  | Lifetime                                                                    |
 |---------------------------------------|-----------------------------------------------------------------------------|
-| `Command.Command`, `Argument`, `Path` | Aliases `src`; valid while `src` is unchanged.                              |
+| `CommandLine.Verb`, `Argument`, `Path` | Aliases `src`; valid while `src` is unchanged.                              |
 | `Parameter.Key`, `Parameter.Value`    | Aliases `src`; stored in caller's `params` slice.                           |
 | `ReplyLine.Text`                      | Aliases `src`; stored in caller's `lines` slice.                            |
 | `Client.LastReply()` views            | Valid until the next client operation that reads a reply.                   |
@@ -483,7 +484,7 @@ independent of how the input is split across reads.
 | `EncodeMessage` destination           | Caller-owned `[]byte` sized with `MessageLength`; no hidden allocation.     |
 | `Encoder` / `Decoder`                 | DTO fields/views plus scalar DATA state; `Reset` reuses without allocation. |
 
-`DecodeCommand` and `DecodeReply` reset the destination and clear all supplied
+`DecodeCommandLine` and `DecodeReply` reset the destination and clear all supplied
 descriptor entries before decoding and on error. `ServerConfig` is copied by
 `NewServer`.
 
@@ -534,7 +535,7 @@ invalid.
 | `ErrStartTLSUnavailable` | `Client.StartTLS` called without `STARTTLS` in the latest successful `EHLO` reply.                                                |
 | `ErrDeliveryUnknown`     | DATA terminator was sent but the final server reply was lost; delivery outcome is unknown (retry may duplicate).                 |
 | `ErrMessageTooLarge`     | Server handler read exceeded `MaxMessageSize`; server drains DATA and replies 552.                                                |
-| `ErrInvalidArgument`     | Nil pointer/conn/listener or invalid `Command`.                                                                                   |
+| `ErrInvalidArgument`     | Nil pointer/conn/listener or invalid `CommandLine`.                                                                                   |
 
 Client methods return `*ReplyError` on unexpected SMTP reply codes.
 
@@ -548,23 +549,23 @@ Tested with `go1.27.0`, `linux/amd64`, AMD Ryzen 7 9800X3D:
 - All 20 core benchmarks: **0 B/op, 0 allocs/op**.
 - Client message-assembly benchmarks (1 MiB short/long lines) and
   `BenchmarkAuditSend` scenarios: **0 B/op, 0 allocs/op**.
-- Fuzzing (30s each): `FuzzDecodeCommand`, `FuzzDecodeReply`, `FuzzDecodeData`
+- Fuzzing (30s each): `FuzzDecodeCommandLine`, `FuzzDecodeReply`, `FuzzDecodeData`
   pass; round-trip fuzz targets pass.
 
 ### Benchmark results
 
 Command: `go test -run '^$' -bench . -benchmem .` (2026-12-22, `GOMAXPROCS=16`).
-`SetBytes` is computed from `CommandLength`/`ReplyLength` (not hard-coded).
+`SetBytes` is computed from `CommandLineLength`/`ReplyLength` (not hard-coded).
 Total run time: `35.831s`.
 
 | Benchmark | ns/op | MB/s | B/op | allocs/op |
 |-------------------------------------------|--------:|--------:|------:|----------:|
-| `BenchmarkEncodeCommandMail` | 51.24 | 1405.13 | 0 | 0 |
-| `BenchmarkEncodeCommandNearLimit` | 288.0 | 1777.57 | 0 | 0 |
-| `BenchmarkDecodeCommandMail` | 113.0 | 637.41 | 0 | 0 |
-| `BenchmarkDecodeCommandNearLimit` | 415.2 | 1233.08 | 0 | 0 |
-| `BenchmarkDecodeCommandMalformed` | 23.74 | 926.63 | 0 | 0 |
-| `BenchmarkDecodeCommandInsufficientDescriptors` | 50.07 | 579.17 | 0 | 0 |
+| `BenchmarkEncodeCommandLineMail` | 51.24 | 1405.13 | 0 | 0 |
+| `BenchmarkEncodeCommandLineNearLimit` | 288.0 | 1777.57 | 0 | 0 |
+| `BenchmarkDecodeCommandLineMail` | 113.0 | 637.41 | 0 | 0 |
+| `BenchmarkDecodeCommandLineNearLimit` | 415.2 | 1233.08 | 0 | 0 |
+| `BenchmarkDecodeCommandLineMalformed` | 23.74 | 926.63 | 0 | 0 |
+| `BenchmarkDecodeCommandLineInsufficientDescriptors` | 50.07 | 579.17 | 0 | 0 |
 | `BenchmarkEncodeReplySingle` | 10.72 | 1305.63 | 0 | 0 |
 | `BenchmarkDecodeReplySingle` | 17.16 | 815.91 | 0 | 0 |
 | `BenchmarkEncodeReplyMultiline` | 43.93 | 1411.37 | 0 | 0 |

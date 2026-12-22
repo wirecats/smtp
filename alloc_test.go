@@ -21,9 +21,9 @@ func runAllocSeries(f func()) float64 {
 	})
 }
 
-func TestZeroAllocationsDecodeCommand(t *testing.T) {
+func TestZeroAllocationsDecodeCommandLine(t *testing.T) {
 	params := make([]Parameter, 4)
-	var cmd Command
+	var cmd CommandLine
 	cmdPtr := &cmd
 	var consumed int
 	var err error
@@ -42,10 +42,10 @@ func TestZeroAllocationsDecodeCommand(t *testing.T) {
 	for _, fx := range fixtures {
 		t.Run(fx.name, func(t *testing.T) {
 			allocs := runAllocSeries(func() {
-				consumed, err = testDecoder.DecodeCommand(fx.src, cmdPtr, params)
+				consumed, err = testDecoder.DecodeCommandLine(fx.src, cmdPtr, params)
 			})
 			if allocs != 0 {
-				t.Fatalf("DecodeCommand allocs = %v, want 0", allocs)
+				t.Fatalf("DecodeCommandLine allocs = %v, want 0", allocs)
 			}
 
 			allocInt = consumed
@@ -54,19 +54,19 @@ func TestZeroAllocationsDecodeCommand(t *testing.T) {
 	}
 }
 
-func TestZeroAllocationsEncodeCommand(t *testing.T) {
+func TestZeroAllocationsEncodeCommandLine(t *testing.T) {
 	longArg := bytes.Repeat([]byte("a"), 505)
-	cmd := Command{
-		Command: []byte("MAIL"),
-		Path:    []byte("\"a b\"@example.com"),
+	cmd := CommandLine{
+		Verb: []byte("MAIL"),
+		Path: []byte("\"a b\"@example.com"),
 		Params: []Parameter{
 			{Key: []byte("SIZE"), Value: []byte("12345"), HasValue: true},
 			{Key: []byte("SMTPUTF8")},
 			{Key: []byte("BODY"), Value: []byte("8BITMIME"), HasValue: true},
 		},
 	}
-	maxCmd := Command{Command: []byte("NOOP"), Argument: longArg}
-	malformed := Command{Command: []byte("MAIL"), Path: []byte("bad")}
+	maxCmd := CommandLine{Verb: []byte("NOOP"), Argument: longArg}
+	malformed := CommandLine{Verb: []byte("MAIL"), Path: []byte("bad")}
 	dst := make([]byte, MaxCommandLine)
 	small := make([]byte, 4)
 	cmdPtr := &cmd
@@ -77,7 +77,7 @@ func TestZeroAllocationsEncodeCommand(t *testing.T) {
 
 	fixtures := []struct {
 		name string
-		cmd  *Command
+		cmd  *CommandLine
 		dst  []byte
 	}{
 		{"multiple params", cmdPtr, dst},
@@ -89,10 +89,10 @@ func TestZeroAllocationsEncodeCommand(t *testing.T) {
 	for _, fx := range fixtures {
 		t.Run(fx.name, func(t *testing.T) {
 			allocs := runAllocSeries(func() {
-				written, err = testEncoder.EncodeCommand(fx.dst, fx.cmd)
+				written, err = testEncoder.EncodeCommandLine(fx.dst, fx.cmd)
 			})
 			if allocs != 0 {
-				t.Fatalf("EncodeCommand allocs = %v, want 0", allocs)
+				t.Fatalf("EncodeCommandLine allocs = %v, want 0", allocs)
 			}
 
 			allocInt = written

@@ -1,23 +1,23 @@
 package smtp
 
-// Recognized SMTP command words as byte slices ready for Command.Command.
+// Recognized SMTP command words as byte slices ready for CommandLine.Verb.
 // Callers must treat them as read-only; internal parsing compares ASCII string
 // literals, while Client uses these slices when constructing outgoing commands.
 var (
-	EHLO     = []byte("EHLO")
-	HELO     = []byte("HELO")
-	MAIL     = []byte("MAIL")
-	RCPT     = []byte("RCPT")
-	DATA     = []byte("DATA")
-	RSET     = []byte("RSET")
-	NOOP     = []byte("NOOP")
-	QUIT     = []byte("QUIT")
-	VRFY     = []byte("VRFY")
-	EXPN     = []byte("EXPN")
-	HELP     = []byte("HELP")
-	STARTTLS = []byte("STARTTLS")
-	AUTH     = []byte("AUTH")
-	BDAT     = []byte("BDAT")
+	CommandEHLO     = []byte("EHLO")
+	CommandHELO     = []byte("HELO")
+	CommandMAIL     = []byte("MAIL")
+	CommandRCPT     = []byte("RCPT")
+	CommandDATA     = []byte("DATA")
+	CommandRSET     = []byte("RSET")
+	CommandNOOP     = []byte("NOOP")
+	CommandQUIT     = []byte("QUIT")
+	CommandVRFY     = []byte("VRFY")
+	CommandEXPN     = []byte("EXPN")
+	CommandHELP     = []byte("HELP")
+	CommandSTARTTLS = []byte("STARTTLS")
+	CommandAUTH     = []byte("AUTH")
+	CommandBDAT     = []byte("BDAT")
 )
 
 // Parameter is one ESMTP parameter of MAIL FROM or RCPT TO. On decode, Key and
@@ -30,16 +30,16 @@ type Parameter struct {
 	HasValue bool
 }
 
-// Command is a decoded or to-be-encoded SMTP command.
+// CommandLine is a decoded or to-be-encoded SMTP command line.
 //
-// Command is the command word bytes (for example []byte("MAIL")). For decoded
-// commands it is a view into the source line. Path contains the mailbox inside
+// Verb holds the command word bytes (for example []byte("MAIL")). For decoded
+// lines it is a view into the source line. Path contains the mailbox inside
 // <> for MAIL FROM and RCPT TO, excluding the angle brackets (empty only for a
 // valid null reverse path), and Params contains ESMTP parameter descriptors.
 // For other commands, Argument is the raw bytes after the single separating
 // space. Message headers are never parsed here.
-type Command struct {
-	Command  []byte
+type CommandLine struct {
+	Verb     []byte
 	Argument []byte
 	Path     []byte
 	Params   []Parameter

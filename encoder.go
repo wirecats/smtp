@@ -53,11 +53,11 @@ func NewEncoder(opts ...Option) *Encoder {
 	}
 }
 
-// writeCommand writes the already validated c into dst and returns the number
+// writeCommandLine writes the already validated c into dst and returns the number
 // of bytes written. The command word is emitted in uppercase.
-func (e *Encoder) writeCommand(dst []byte, c *Command) int {
+func (e *Encoder) writeCommandLine(dst []byte, c *CommandLine) int {
 	pos := 0
-	for _, b := range c.Command {
+	for _, b := range c.Verb {
 		if b >= 'a' && b <= 'z' {
 			b -= 'a' - 'A'
 		}
@@ -67,7 +67,7 @@ func (e *Encoder) writeCommand(dst []byte, c *Command) int {
 	}
 
 	switch {
-	case e.equalFold(c.Command, "MAIL"):
+	case e.equalFold(c.Verb, "MAIL"):
 		pos += copy(dst[pos:], " FROM:<")
 		pos += copy(dst[pos:], c.Path)
 		dst[pos] = '>'
@@ -85,7 +85,7 @@ func (e *Encoder) writeCommand(dst []byte, c *Command) int {
 			}
 		}
 
-	case e.equalFold(c.Command, "RCPT"):
+	case e.equalFold(c.Verb, "RCPT"):
 		pos += copy(dst[pos:], " TO:<")
 		pos += copy(dst[pos:], c.Path)
 		dst[pos] = '>'
@@ -103,8 +103,8 @@ func (e *Encoder) writeCommand(dst []byte, c *Command) int {
 			}
 		}
 
-	case e.equalFold(c.Command, "DATA"), e.equalFold(c.Command, "RSET"),
-		e.equalFold(c.Command, "QUIT"), e.equalFold(c.Command, "STARTTLS"):
+	case e.equalFold(c.Verb, "DATA"), e.equalFold(c.Verb, "RSET"),
+		e.equalFold(c.Verb, "QUIT"), e.equalFold(c.Verb, "STARTTLS"):
 
 	default:
 		if len(c.Argument) > 0 {
@@ -360,19 +360,19 @@ func (e *Encoder) encodeSimpleReply(dst []byte, code int, text string) (int, err
 	return n, nil
 }
 
-// CommandLength validates cmd and returns the exact encoded byte length,
+// CommandLineLength validates cmd and returns the exact encoded byte length,
 // including CRLF, without writing anything. It returns ErrInvalidArgument when
 // cmd is nil.
-func (e *Encoder) CommandLength(c *Command) (int, error) {
+func (e *Encoder) CommandLineLength(c *CommandLine) (int, error) {
 	if c == nil {
 		return 0, ErrInvalidArgument
 	}
 
-	if len(c.Command) < 4 {
+	if len(c.Verb) < 4 {
 		return 0, ErrInvalidSyntax
 	}
 
-	for _, x := range c.Command {
+	for _, x := range c.Verb {
 		if x >= 0x80 {
 			return 0, ErrUnsupported
 		}
@@ -382,10 +382,10 @@ func (e *Encoder) CommandLength(c *Command) (int, error) {
 		}
 	}
 
-	total := len(c.Command)
+	total := len(c.Verb)
 
 	switch {
-	case e.equalFold(c.Command, "EHLO"), e.equalFold(c.Command, "HELO"):
+	case e.equalFold(c.Verb, "EHLO"), e.equalFold(c.Verb, "HELO"):
 		if len(c.Argument) == 0 {
 			return 0, ErrInvalidSyntax
 		}
@@ -396,8 +396,8 @@ func (e *Encoder) CommandLength(c *Command) (int, error) {
 
 		total += 1 + len(c.Argument)
 
-	case e.equalFold(c.Command, "MAIL"), e.equalFold(c.Command, "RCPT"):
-		if e.equalFold(c.Command, "MAIL") {
+	case e.equalFold(c.Verb, "MAIL"), e.equalFold(c.Verb, "RCPT"):
+		if e.equalFold(c.Verb, "MAIL") {
 			if len(c.Path) > 0 {
 				if err := e.validateMailboxBytes(c.Path, e.smtpUTF8); err != nil {
 					return 0, err
@@ -468,7 +468,7 @@ func (e *Encoder) CommandLength(c *Command) (int, error) {
 			}
 		}
 
-	case e.equalFold(c.Command, "VRFY"), e.equalFold(c.Command, "EXPN"), e.equalFold(c.Command, "AUTH"):
+	case e.equalFold(c.Verb, "VRFY"), e.equalFold(c.Verb, "EXPN"), e.equalFold(c.Verb, "AUTH"):
 		if len(c.Argument) == 0 {
 			return 0, ErrInvalidSyntax
 		}
@@ -479,7 +479,7 @@ func (e *Encoder) CommandLength(c *Command) (int, error) {
 
 		total += 1 + len(c.Argument)
 
-	case e.equalFold(c.Command, "BDAT"):
+	case e.equalFold(c.Verb, "BDAT"):
 		if len(c.Argument) == 0 {
 			return 0, ErrInvalidSyntax
 		}
@@ -490,7 +490,7 @@ func (e *Encoder) CommandLength(c *Command) (int, error) {
 
 		total += 1 + len(c.Argument)
 
-	case e.equalFold(c.Command, "HELP"), e.equalFold(c.Command, "NOOP"):
+	case e.equalFold(c.Verb, "HELP"), e.equalFold(c.Verb, "NOOP"):
 		if len(c.Argument) > 0 {
 			if err := e.validateText(c.Argument); err != nil {
 				return 0, err
@@ -499,8 +499,8 @@ func (e *Encoder) CommandLength(c *Command) (int, error) {
 			total += 1 + len(c.Argument)
 		}
 
-	case e.equalFold(c.Command, "DATA"), e.equalFold(c.Command, "RSET"),
-		e.equalFold(c.Command, "QUIT"), e.equalFold(c.Command, "STARTTLS"):
+	case e.equalFold(c.Verb, "DATA"), e.equalFold(c.Verb, "RSET"),
+		e.equalFold(c.Verb, "QUIT"), e.equalFold(c.Verb, "STARTTLS"):
 		if len(c.Argument) > 0 {
 			return 0, ErrInvalidSyntax
 		}
@@ -606,7 +606,7 @@ func (e *Encoder) MessageLength(m *Message) (int, error) {
 	return total + bodyLen, nil
 }
 
-// EncodeCommand encodes cmd into dst, including the terminating CRLF. It
+// EncodeCommandLine encodes cmd into dst, including the terminating CRLF. It
 // returns the exact number of bytes written.
 //
 // The command is fully validated before writing. On ErrInvalidSyntax,
@@ -614,8 +614,8 @@ func (e *Encoder) MessageLength(m *Message) (int, error) {
 // written is zero. On ErrBufferTooSmall dst is untouched and written is zero;
 // retry with a larger destination buffer. Command words are emitted in
 // uppercase.
-func (e *Encoder) EncodeCommand(dst []byte, cmd *Command) (int, error) {
-	n, err := e.CommandLength(cmd)
+func (e *Encoder) EncodeCommandLine(dst []byte, cmd *CommandLine) (int, error) {
+	n, err := e.CommandLineLength(cmd)
 	if err != nil {
 		return 0, err
 	}
@@ -624,7 +624,7 @@ func (e *Encoder) EncodeCommand(dst []byte, cmd *Command) (int, error) {
 		return 0, ErrBufferTooSmall
 	}
 
-	written := e.writeCommand(dst[:n], cmd)
+	written := e.writeCommandLine(dst[:n], cmd)
 	return written, nil
 }
 

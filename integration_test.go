@@ -20,7 +20,7 @@ type testSession struct {
 	readBuf     [4096]byte
 	readErr     error
 	out         []byte
-	cmd         smtp.Command
+	cmd         smtp.CommandLine
 	params      []smtp.Parameter
 	reply       smtp.Reply
 	replyLines  []smtp.ReplyLine
@@ -210,7 +210,7 @@ func (s *testSession) serve() error {
 		}
 
 		var consumed int
-		consumed, err = testDecoder.DecodeCommand(s.in, &s.cmd, s.params)
+		consumed, err = testDecoder.DecodeCommandLine(s.in, &s.cmd, s.params)
 		if errors.Is(err, smtp.ErrIncomplete) {
 			err = s.readMore()
 			if err != nil {
@@ -237,7 +237,7 @@ func (s *testSession) serve() error {
 
 		s.in = s.in[consumed:]
 
-		switch strings.ToUpper(string(s.cmd.Command)) {
+		switch strings.ToUpper(string(s.cmd.Verb)) {
 		case "EHLO":
 			s.greeted = true
 			s.resetTransaction()
@@ -411,8 +411,8 @@ func (c *testClient) readReply() error {
 	}
 }
 
-func (c *testClient) sendCommand(cmd *smtp.Command) error {
-	n, err := testEncoder.EncodeCommand(c.out, cmd)
+func (c *testClient) sendCommand(cmd *smtp.CommandLine) error {
+	n, err := testEncoder.EncodeCommandLine(c.out, cmd)
 	if err != nil {
 		return err
 	}
@@ -420,7 +420,7 @@ func (c *testClient) sendCommand(cmd *smtp.Command) error {
 	return c.writeAll(c.out[:n])
 }
 
-func (c *testClient) sendCommandAndRead(cmd *smtp.Command) error {
+func (c *testClient) sendCommandAndRead(cmd *smtp.CommandLine) error {
 	if err := c.sendCommand(cmd); err != nil {
 		return err
 	}
@@ -506,13 +506,13 @@ func TestIntegrationMultipleTransactions(t *testing.T) {
 		t.Fatalf("greeting: (%v, %d)", err, client.reply.Code)
 	}
 
-	cmd := smtp.Command{Command: []byte("EHLO"), Argument: []byte("client.example")}
+	cmd := smtp.CommandLine{Verb: []byte("EHLO"), Argument: []byte("client.example")}
 	if err := client.sendCommandAndRead(&cmd); err != nil || client.reply.Code != 250 || len(client.reply.Lines) != 2 {
 		t.Fatalf("EHLO: (%v, %d, %d lines)", err, client.reply.Code, len(client.reply.Lines))
 	}
 
 	for tx := 0; tx < 2; tx++ {
-		mail := smtp.Command{Command: []byte("MAIL"), Path: []byte("sender@example.com"), Params: []smtp.Parameter{
+		mail := smtp.CommandLine{Verb: []byte("MAIL"), Path: []byte("sender@example.com"), Params: []smtp.Parameter{
 			{Key: []byte("SIZE"), Value: []byte("100"), HasValue: true},
 		}}
 		if err := client.sendCommandAndRead(&mail); err != nil || client.reply.Code != 250 {
@@ -520,13 +520,13 @@ func TestIntegrationMultipleTransactions(t *testing.T) {
 		}
 
 		for i := 0; i < 2; i++ {
-			rcpt := smtp.Command{Command: []byte("RCPT"), Path: []byte("rcpt@example.com")}
+			rcpt := smtp.CommandLine{Verb: []byte("RCPT"), Path: []byte("rcpt@example.com")}
 			if err := client.sendCommandAndRead(&rcpt); err != nil || client.reply.Code != 250 {
 				t.Fatalf("transaction %d RCPT %d: (%v, %d)", tx, i, err, client.reply.Code)
 			}
 		}
 
-		data := smtp.Command{Command: []byte("DATA")}
+		data := smtp.CommandLine{Verb: []byte("DATA")}
 		if err := client.sendCommandAndRead(&data); err != nil || client.reply.Code != 354 {
 			t.Fatalf("transaction %d DATA: (%v, %d)", tx, err, client.reply.Code)
 		}
@@ -545,27 +545,27 @@ func TestIntegrationMultipleTransactions(t *testing.T) {
 		}
 	}
 
-	noop := smtp.Command{Command: []byte("NOOP")}
+	noop := smtp.CommandLine{Verb: []byte("NOOP")}
 	if err := client.sendCommandAndRead(&noop); err != nil || client.reply.Code != 250 {
 		t.Fatalf("NOOP: (%v, %d)", err, client.reply.Code)
 	}
 
-	vrfy := smtp.Command{Command: []byte("VRFY"), Argument: []byte("user@example.com")}
+	vrfy := smtp.CommandLine{Verb: []byte("VRFY"), Argument: []byte("user@example.com")}
 	if err := client.sendCommandAndRead(&vrfy); err != nil || client.reply.Code != 252 {
 		t.Fatalf("VRFY: (%v, %d)", err, client.reply.Code)
 	}
 
-	expn := smtp.Command{Command: []byte("EXPN"), Argument: []byte("list")}
+	expn := smtp.CommandLine{Verb: []byte("EXPN"), Argument: []byte("list")}
 	if err := client.sendCommandAndRead(&expn); err != nil || client.reply.Code != 502 {
 		t.Fatalf("EXPN: (%v, %d)", err, client.reply.Code)
 	}
 
-	help := smtp.Command{Command: []byte("HELP")}
+	help := smtp.CommandLine{Verb: []byte("HELP")}
 	if err := client.sendCommandAndRead(&help); err != nil || client.reply.Code != 214 {
 		t.Fatalf("HELP: (%v, %d)", err, client.reply.Code)
 	}
 
-	quit := smtp.Command{Command: []byte("QUIT")}
+	quit := smtp.CommandLine{Verb: []byte("QUIT")}
 	if err := client.sendCommandAndRead(&quit); err != nil || client.reply.Code != 221 {
 		t.Fatalf("QUIT: (%v, %d)", err, client.reply.Code)
 	}
@@ -615,22 +615,22 @@ func TestIntegrationRejectionsAndInvalidSequencing(t *testing.T) {
 		t.Fatalf("greeting: (%v, %d)", err, client.reply.Code)
 	}
 
-	rcpt := smtp.Command{Command: []byte("RCPT"), Path: []byte("a@b")}
+	rcpt := smtp.CommandLine{Verb: []byte("RCPT"), Path: []byte("a@b")}
 	if err := client.sendCommandAndRead(&rcpt); err != nil || client.reply.Code != 503 {
 		t.Fatalf("RCPT before EHLO: (%v, %d)", err, client.reply.Code)
 	}
 
-	ehlo := smtp.Command{Command: []byte("EHLO"), Argument: []byte("client")}
+	ehlo := smtp.CommandLine{Verb: []byte("EHLO"), Argument: []byte("client")}
 	if err := client.sendCommandAndRead(&ehlo); err != nil || client.reply.Code != 250 {
 		t.Fatalf("EHLO: (%v, %d)", err, client.reply.Code)
 	}
 
-	data := smtp.Command{Command: []byte("DATA")}
+	data := smtp.CommandLine{Verb: []byte("DATA")}
 	if err := client.sendCommandAndRead(&data); err != nil || client.reply.Code != 503 {
 		t.Fatalf("DATA before MAIL: (%v, %d)", err, client.reply.Code)
 	}
 
-	mail := smtp.Command{Command: []byte("MAIL"), Path: []byte("a@b")}
+	mail := smtp.CommandLine{Verb: []byte("MAIL"), Path: []byte("a@b")}
 	if err := client.sendCommandAndRead(&mail); err != nil || client.reply.Code != 250 {
 		t.Fatalf("MAIL: (%v, %d)", err, client.reply.Code)
 	}
@@ -643,17 +643,17 @@ func TestIntegrationRejectionsAndInvalidSequencing(t *testing.T) {
 		t.Fatalf("DATA before RCPT: (%v, %d)", err, client.reply.Code)
 	}
 
-	rset := smtp.Command{Command: []byte("RSET")}
+	rset := smtp.CommandLine{Verb: []byte("RSET")}
 	if err := client.sendCommandAndRead(&rset); err != nil || client.reply.Code != 250 {
 		t.Fatalf("RSET: (%v, %d)", err, client.reply.Code)
 	}
 
-	unknown := smtp.Command{Command: []byte("XFOO")}
+	unknown := smtp.CommandLine{Verb: []byte("XFOO")}
 	if err := client.sendCommandAndRead(&unknown); err != nil || client.reply.Code != 502 {
 		t.Fatalf("unknown: (%v, %d)", err, client.reply.Code)
 	}
 
-	starttls := smtp.Command{Command: []byte("STARTTLS")}
+	starttls := smtp.CommandLine{Verb: []byte("STARTTLS")}
 	if err := client.sendCommandAndRead(&starttls); err != nil || client.reply.Code != 502 {
 		t.Fatalf("STARTTLS: (%v, %d)", err, client.reply.Code)
 	}
@@ -666,7 +666,7 @@ func TestIntegrationRejectionsAndInvalidSequencing(t *testing.T) {
 		t.Fatalf("bad syntax reply: (%v, %d)", err, client.reply.Code)
 	}
 
-	quit := smtp.Command{Command: []byte("QUIT")}
+	quit := smtp.CommandLine{Verb: []byte("QUIT")}
 	if err := client.sendCommandAndRead(&quit); err != nil || client.reply.Code != 221 {
 		t.Fatalf("QUIT: (%v, %d)", err, client.reply.Code)
 	}
@@ -699,22 +699,22 @@ func TestIntegrationDisconnect(t *testing.T) {
 			t.Fatalf("greeting: (%v, %d)", err, client.reply.Code)
 		}
 
-		ehlo := smtp.Command{Command: []byte("EHLO"), Argument: []byte("client")}
+		ehlo := smtp.CommandLine{Verb: []byte("EHLO"), Argument: []byte("client")}
 		if err := client.sendCommandAndRead(&ehlo); err != nil || client.reply.Code != 250 {
 			t.Fatalf("EHLO: (%v, %d)", err, client.reply.Code)
 		}
 
-		mail := smtp.Command{Command: []byte("MAIL"), Path: []byte("a@b")}
+		mail := smtp.CommandLine{Verb: []byte("MAIL"), Path: []byte("a@b")}
 		if err := client.sendCommandAndRead(&mail); err != nil || client.reply.Code != 250 {
 			t.Fatalf("MAIL: (%v, %d)", err, client.reply.Code)
 		}
 
-		rcpt := smtp.Command{Command: []byte("RCPT"), Path: []byte("c@d")}
+		rcpt := smtp.CommandLine{Verb: []byte("RCPT"), Path: []byte("c@d")}
 		if err := client.sendCommandAndRead(&rcpt); err != nil || client.reply.Code != 250 {
 			t.Fatalf("RCPT: (%v, %d)", err, client.reply.Code)
 		}
 
-		data := smtp.Command{Command: []byte("DATA")}
+		data := smtp.CommandLine{Verb: []byte("DATA")}
 		if err := client.sendCommandAndRead(&data); err != nil || client.reply.Code != 354 {
 			t.Fatalf("DATA: (%v, %d)", err, client.reply.Code)
 		}

@@ -7,7 +7,7 @@
 // caller-provided input unless documented otherwise. A single mutable codec
 // object is not safe for concurrent use, but independent objects are.
 //
-// Parsing is deliberately separate from session policy: Decoder.DecodeCommand
+// Parsing is deliberately separate from session policy: Decoder.DecodeCommandLine
 // and Decoder.DecodeReply validate wire syntax only and never decide whether an
 // address or command is acceptable to an application.
 //

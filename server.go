@@ -189,7 +189,7 @@ type serverSession struct {
 	srv  *Server
 	conn net.Conn
 
-	cmd    Command
+	cmd    CommandLine
 	params [16]Parameter
 
 	enc        Encoder
@@ -1395,7 +1395,7 @@ func (s *serverSession) handleAuth(ctx context.Context) error {
 }
 
 func (s *serverSession) handleCommand(ctx context.Context) (bool, error) {
-	cmd := s.cmd.Command
+	cmd := s.cmd.Verb
 	switch {
 	case s.enc.equalFold(cmd, "EHLO"):
 		s.greeted = true
@@ -1551,7 +1551,7 @@ func (s *serverSession) serve(ctx context.Context) error {
 			continue
 		}
 
-		consumed, err := s.dec.DecodeCommand(in, &s.cmd, s.params[:])
+		consumed, err := s.dec.DecodeCommandLine(in, &s.cmd, s.params[:])
 		if errors.Is(err, ErrIncomplete) {
 			err = s.readMore()
 			if err != nil {

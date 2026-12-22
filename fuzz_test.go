@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func FuzzDecodeCommand(f *testing.F) {
+func FuzzDecodeCommandLine(f *testing.F) {
 	f.Add([]byte("NOOP\r\n"), uint16(4))
 	f.Add([]byte("MAIL FROM:<a@example.com> SIZE=1\r\n"), uint16(1))
 	f.Add([]byte("MAIL FROM:<\"a b\"@example.com> BODY=8BITMIME\r\n"), uint16(8))
@@ -18,8 +18,8 @@ func FuzzDecodeCommand(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte, capHint uint16) {
 		n := int(capHint % 33)
 		params := make([]Parameter, n)
-		var cmd Command
-		consumed, err := testDecoder.DecodeCommand(data, &cmd, params)
+		var cmd CommandLine
+		consumed, err := testDecoder.DecodeCommandLine(data, &cmd, params)
 		if consumed < 0 || consumed > len(data) {
 			t.Fatalf("consumed = %d for input length %d", consumed, len(data))
 		}
@@ -29,7 +29,7 @@ func FuzzDecodeCommand(f *testing.F) {
 				t.Fatalf("error %v with consumed %d", err, consumed)
 			}
 
-			if len(cmd.Command) != 0 || cmd.Argument != nil || cmd.Path != nil || cmd.Params != nil {
+			if len(cmd.Verb) != 0 || cmd.Argument != nil || cmd.Path != nil || cmd.Params != nil {
 				t.Fatalf("destination not reset on error: %+v", cmd)
 			}
 
@@ -47,20 +47,20 @@ func FuzzDecodeCommand(f *testing.F) {
 		}
 
 		var first [MaxCommandLine]byte
-		written, encErr := testEncoder.EncodeCommand(first[:], &cmd)
+		written, encErr := testEncoder.EncodeCommandLine(first[:], &cmd)
 		if encErr != nil {
 			t.Fatalf("re-encode after successful decode failed: %v", encErr)
 		}
 
 		params2 := make([]Parameter, len(cmd.Params))
-		var cmd2 Command
-		consumed2, err2 := testDecoder.DecodeCommand(first[:written], &cmd2, params2)
+		var cmd2 CommandLine
+		consumed2, err2 := testDecoder.DecodeCommandLine(first[:written], &cmd2, params2)
 		if err2 != nil || consumed2 != written {
 			t.Fatalf("decode of re-encoded command: (%d, %v), want (%d, nil)", consumed2, err2, written)
 		}
 
 		var second [MaxCommandLine]byte
-		written2, err3 := testEncoder.EncodeCommand(second[:], &cmd2)
+		written2, err3 := testEncoder.EncodeCommandLine(second[:], &cmd2)
 		if err3 != nil {
 			t.Fatalf("second encode failed: %v", err3)
 		}
@@ -70,7 +70,7 @@ func FuzzDecodeCommand(f *testing.F) {
 		}
 
 		// Reuse the destination and parameter descriptors.
-		consumed3, err4 := testDecoder.DecodeCommand(data, &cmd, params)
+		consumed3, err4 := testDecoder.DecodeCommandLine(data, &cmd, params)
 		if (err4 == nil) != (err == nil) || consumed3 != consumed {
 			t.Fatalf("reuse result changed: (%d, %v) vs (%d, %v)", consumed3, err4, consumed, err)
 		}
@@ -231,32 +231,32 @@ func FuzzCommandRoundTrip(f *testing.F) {
 			buf = append(buf, b)
 		}
 
-		var cmd Command
+		var cmd CommandLine
 		if commandHint%2 == 0 {
-			cmd.Command = []byte("XFOO")
+			cmd.Verb = []byte("XFOO")
 			cmd.Argument = buf
 		} else {
-			cmd.Command = []byte("NOOP")
+			cmd.Verb = []byte("NOOP")
 			cmd.Argument = buf
 		}
 
 		dst := make([]byte, MaxCommandLine)
-		written, err := testEncoder.EncodeCommand(dst, &cmd)
+		written, err := testEncoder.EncodeCommandLine(dst, &cmd)
 		if err != nil {
 			return
 		}
 
 		params := make([]Parameter, 4)
-		var decoded Command
+		var decoded CommandLine
 		var consumed int
-		consumed, err = testDecoder.DecodeCommand(dst[:written], &decoded, params)
+		consumed, err = testDecoder.DecodeCommandLine(dst[:written], &decoded, params)
 		if err != nil || consumed != written {
 			t.Fatalf("decode round trip: (%d, %v)", consumed, err)
 		}
 
 		dst2 := make([]byte, MaxCommandLine)
 		var written2 int
-		written2, err = testEncoder.EncodeCommand(dst2, &decoded)
+		written2, err = testEncoder.EncodeCommandLine(dst2, &decoded)
 		if err != nil || written2 != written || !bytes.Equal(dst[:written], dst2[:written2]) {
 			t.Fatalf("round trip mismatch: %q vs %q (%v)", dst[:written], dst2[:written2], err)
 		}

@@ -71,7 +71,7 @@ func TestAuditBytes(t *testing.T) {
 
 func TestAuditDecode(t *testing.T) {
 	params := make([]Parameter, 8)
-	var cmd Command
+	var cmd CommandLine
 
 	fixtures := []struct {
 		name      string
@@ -94,14 +94,14 @@ func TestAuditDecode(t *testing.T) {
 	for _, fx := range fixtures {
 		t.Run(fx.name, func(t *testing.T) {
 			allocs := runAllocSeries(func() {
-				consumed, err = testDecoder.DecodeCommand(fx.src, &cmd, params)
+				consumed, err = testDecoder.DecodeCommandLine(fx.src, &cmd, params)
 			})
 			if allocs != 0 {
-				t.Fatalf("DecodeCommand allocs = %v, want 0", allocs)
+				t.Fatalf("DecodeCommandLine allocs = %v, want 0", allocs)
 			}
 
 			if !errors.Is(err, fx.wantErr) {
-				t.Fatalf("DecodeCommand err = %v, want %v", err, fx.wantErr)
+				t.Fatalf("DecodeCommandLine err = %v, want %v", err, fx.wantErr)
 			}
 
 			if fx.wantUsed {
@@ -115,7 +115,7 @@ func TestAuditDecode(t *testing.T) {
 			if fx.checkPath {
 				pathIdx := bytes.Index(fx.src[:consumed], cmd.Path)
 				if pathIdx < 0 || len(cmd.Path) == 0 || &cmd.Path[0] != &fx.src[pathIdx] {
-					t.Fatalf("Command.Path does not alias input")
+					t.Fatalf("CommandLine.Path does not alias input")
 				}
 			}
 		})
@@ -190,14 +190,14 @@ func TestAuditWire(t *testing.T) {
 
 	expected := make([]byte, 0, MaxCommandLine*3+len(dataWire))
 	cmdBuf := make([]byte, MaxCommandLine)
-	for _, cmd := range []*Command{
-		{Command: MAIL, Path: []byte("a@example.com")},
-		{Command: RCPT, Path: []byte("r@example.com")},
-		{Command: DATA},
+	for _, cmd := range []*CommandLine{
+		{Verb: CommandMAIL, Path: []byte("a@example.com")},
+		{Verb: CommandRCPT, Path: []byte("r@example.com")},
+		{Verb: CommandDATA},
 	} {
-		n, cmdErr := testEncoder.EncodeCommand(cmdBuf, cmd)
+		n, cmdErr := testEncoder.EncodeCommandLine(cmdBuf, cmd)
 		if cmdErr != nil {
-			t.Fatalf("EncodeCommand: %v", cmdErr)
+			t.Fatalf("EncodeCommandLine: %v", cmdErr)
 		}
 
 		expected = append(expected, cmdBuf[:n]...)

@@ -398,7 +398,7 @@ func TestLibraryClientServerFlow(t *testing.T) {
 		t.Fatalf("Helo: %v", err)
 	}
 
-	vrfy := smtp.Command{Command: []byte("VRFY"), Argument: []byte("user@example.com")}
+	vrfy := smtp.CommandLine{Verb: []byte("VRFY"), Argument: []byte("user@example.com")}
 	if err := c.Exec(&vrfy); err != nil {
 		t.Fatalf("VRFY: %v", err)
 	}
@@ -407,7 +407,7 @@ func TestLibraryClientServerFlow(t *testing.T) {
 		t.Fatalf("VRFY code = %d", c.LastReply().Code)
 	}
 
-	unknown := smtp.Command{Command: []byte("XFOO")}
+	unknown := smtp.CommandLine{Verb: []byte("XFOO")}
 	if err := c.Exec(&unknown); err != nil {
 		t.Fatalf("unknown: %v", err)
 	}
@@ -1457,22 +1457,22 @@ func TestLibraryClientServerBDAT(t *testing.T) {
 			t.Fatalf("greeting: (%v, %d)", err, raw.reply.Code)
 		}
 
-		ehlo := smtp.Command{Command: []byte("EHLO"), Argument: []byte("client")}
+		ehlo := smtp.CommandLine{Verb: []byte("EHLO"), Argument: []byte("client")}
 		if err := raw.sendCommandAndRead(&ehlo); err != nil || raw.reply.Code != 250 {
 			t.Fatalf("EHLO: (%v, %d)", err, raw.reply.Code)
 		}
 
-		bdatBeforeMail := smtp.Command{Command: []byte("BDAT"), Argument: []byte("5 LAST")}
+		bdatBeforeMail := smtp.CommandLine{Verb: []byte("BDAT"), Argument: []byte("5 LAST")}
 		if err := raw.sendCommandAndRead(&bdatBeforeMail); err != nil || raw.reply.Code != 503 {
 			t.Fatalf("BDAT before MAIL: (%v, %d)", err, raw.reply.Code)
 		}
 
-		mail := smtp.Command{Command: []byte("MAIL"), Path: []byte("a@example.com")}
+		mail := smtp.CommandLine{Verb: []byte("MAIL"), Path: []byte("a@example.com")}
 		if err := raw.sendCommandAndRead(&mail); err != nil || raw.reply.Code != 250 {
 			t.Fatalf("MAIL: (%v, %d)", err, raw.reply.Code)
 		}
 
-		rcpt := smtp.Command{Command: []byte("RCPT"), Path: []byte("r@example.com")}
+		rcpt := smtp.CommandLine{Verb: []byte("RCPT"), Path: []byte("r@example.com")}
 		if err := raw.sendCommandAndRead(&rcpt); err != nil || raw.reply.Code != 250 {
 			t.Fatalf("RCPT: (%v, %d)", err, raw.reply.Code)
 		}
@@ -1489,7 +1489,7 @@ func TestLibraryClientServerBDAT(t *testing.T) {
 			t.Fatalf("RCPT after BDAT: (%v, %d)", err, raw.reply.Code)
 		}
 
-		data := smtp.Command{Command: []byte("DATA")}
+		data := smtp.CommandLine{Verb: []byte("DATA")}
 		if err := raw.sendCommandAndRead(&data); err != nil || raw.reply.Code != 503 {
 			t.Fatalf("DATA after BDAT: (%v, %d)", err, raw.reply.Code)
 		}
@@ -1507,7 +1507,7 @@ func TestLibraryClientServerBDAT(t *testing.T) {
 			t.Fatalf("captured messages = %+v", messages)
 		}
 
-		quit := smtp.Command{Command: []byte("QUIT")}
+		quit := smtp.CommandLine{Verb: []byte("QUIT")}
 		if err := raw.sendCommandAndRead(&quit); err != nil || raw.reply.Code != 221 {
 			t.Fatalf("QUIT: (%v, %d)", err, raw.reply.Code)
 		}
@@ -1541,17 +1541,17 @@ func TestLibraryClientServerBDAT(t *testing.T) {
 			t.Fatalf("greeting: (%v, %d)", err, raw.reply.Code)
 		}
 
-		ehlo := smtp.Command{Command: []byte("EHLO"), Argument: []byte("client")}
+		ehlo := smtp.CommandLine{Verb: []byte("EHLO"), Argument: []byte("client")}
 		if err := raw.sendCommandAndRead(&ehlo); err != nil || raw.reply.Code != 250 {
 			t.Fatalf("EHLO: (%v, %d)", err, raw.reply.Code)
 		}
 
-		mail := smtp.Command{Command: []byte("MAIL"), Path: []byte("a@example.com")}
+		mail := smtp.CommandLine{Verb: []byte("MAIL"), Path: []byte("a@example.com")}
 		if err := raw.sendCommandAndRead(&mail); err != nil || raw.reply.Code != 250 {
 			t.Fatalf("MAIL: (%v, %d)", err, raw.reply.Code)
 		}
 
-		rcpt := smtp.Command{Command: []byte("RCPT"), Path: []byte("r@example.com")}
+		rcpt := smtp.CommandLine{Verb: []byte("RCPT"), Path: []byte("r@example.com")}
 		if err := raw.sendCommandAndRead(&rcpt); err != nil || raw.reply.Code != 250 {
 			t.Fatalf("RCPT: (%v, %d)", err, raw.reply.Code)
 		}
@@ -1861,7 +1861,7 @@ func TestLibraryClientServerStartTLS(t *testing.T) {
 			t.Fatalf("ReadGreeting: %v", err)
 		}
 
-		startTLSCmd := smtp.Command{Command: []byte("STARTTLS")}
+		startTLSCmd := smtp.CommandLine{Verb: []byte("STARTTLS")}
 		if err := c.Exec(&startTLSCmd); err != nil {
 			t.Fatalf("STARTTLS before EHLO: %v", err)
 		}
@@ -1971,7 +1971,7 @@ func TestLibraryClientServerStartTLS(t *testing.T) {
 			t.Fatalf("Noop after refused StartTLS: %v", err)
 		}
 
-		startTLSCmd := smtp.Command{Command: []byte("STARTTLS")}
+		startTLSCmd := smtp.CommandLine{Verb: []byte("STARTTLS")}
 		if err := c.Exec(&startTLSCmd); err != nil {
 			t.Fatalf("Exec STARTTLS: %v", err)
 		}
@@ -2346,14 +2346,14 @@ func TestLibraryServerTruncatedData(t *testing.T) {
 				t.Fatalf("greeting: (%v, %d)", err, raw.reply.Code)
 			}
 
-			for _, cmd := range []*smtp.Command{
-				{Command: []byte("EHLO"), Argument: []byte("client")},
-				{Command: []byte("MAIL"), Path: []byte("a@example.com")},
-				{Command: []byte("RCPT"), Path: []byte("r@example.com")},
-				{Command: []byte("DATA")},
+			for _, cmd := range []*smtp.CommandLine{
+				{Verb: []byte("EHLO"), Argument: []byte("client")},
+				{Verb: []byte("MAIL"), Path: []byte("a@example.com")},
+				{Verb: []byte("RCPT"), Path: []byte("r@example.com")},
+				{Verb: []byte("DATA")},
 			} {
 				if err := raw.sendCommandAndRead(cmd); err != nil {
-					t.Fatalf("command %q: %v", cmd.Command, err)
+					t.Fatalf("command %q: %v", cmd.Verb, err)
 				}
 			}
 
@@ -2408,14 +2408,14 @@ func TestLibraryServerTruncatedData(t *testing.T) {
 			t.Fatalf("greeting: (%v, %d)", err, raw.reply.Code)
 		}
 
-		for _, cmd := range []*smtp.Command{
-			{Command: []byte("EHLO"), Argument: []byte("client")},
-			{Command: []byte("MAIL"), Path: []byte("a@example.com")},
-			{Command: []byte("RCPT"), Path: []byte("r@example.com")},
-			{Command: []byte("DATA")},
+		for _, cmd := range []*smtp.CommandLine{
+			{Verb: []byte("EHLO"), Argument: []byte("client")},
+			{Verb: []byte("MAIL"), Path: []byte("a@example.com")},
+			{Verb: []byte("RCPT"), Path: []byte("r@example.com")},
+			{Verb: []byte("DATA")},
 		} {
 			if err := raw.sendCommandAndRead(cmd); err != nil {
-				t.Fatalf("command %q: %v", cmd.Command, err)
+				t.Fatalf("command %q: %v", cmd.Verb, err)
 			}
 		}
 
@@ -2431,7 +2431,7 @@ func TestLibraryServerTruncatedData(t *testing.T) {
 			t.Fatalf("DATA final reply: (%v, %d)", err, raw.reply.Code)
 		}
 
-		quit := smtp.Command{Command: []byte("QUIT")}
+		quit := smtp.CommandLine{Verb: []byte("QUIT")}
 		if err := raw.sendCommandAndRead(&quit); err != nil || raw.reply.Code != 221 {
 			t.Fatalf("QUIT: (%v, %d)", err, raw.reply.Code)
 		}
@@ -2471,7 +2471,7 @@ func TestLibraryServerRFC2920Pipelining(t *testing.T) {
 		t.Fatalf("greeting: (%v, %d)", err, raw.reply.Code)
 	}
 
-	ehlo := smtp.Command{Command: []byte("EHLO"), Argument: []byte("client")}
+	ehlo := smtp.CommandLine{Verb: []byte("EHLO"), Argument: []byte("client")}
 	if err := raw.sendCommandAndRead(&ehlo); err != nil || raw.reply.Code != 250 {
 		t.Fatalf("EHLO: (%v, %d)", err, raw.reply.Code)
 	}
@@ -2499,7 +2499,7 @@ func TestLibraryServerRFC2920Pipelining(t *testing.T) {
 		t.Fatalf("DATA final reply: (%v, %d)", err, raw.reply.Code)
 	}
 
-	quit := smtp.Command{Command: []byte("QUIT")}
+	quit := smtp.CommandLine{Verb: []byte("QUIT")}
 	if err := raw.sendCommandAndRead(&quit); err != nil || raw.reply.Code != 221 {
 		t.Fatalf("QUIT: (%v, %d)", err, raw.reply.Code)
 	}
@@ -2562,9 +2562,9 @@ func TestLibraryClientPipelining(t *testing.T) {
 		}
 
 		codes, err := c.Pipeline(
-			&smtp.Command{Command: []byte("NOOP")},
-			&smtp.Command{Command: []byte("NOOP")},
-			&smtp.Command{Command: []byte("QUIT")},
+			&smtp.CommandLine{Verb: []byte("NOOP")},
+			&smtp.CommandLine{Verb: []byte("NOOP")},
+			&smtp.CommandLine{Verb: []byte("QUIT")},
 		)
 		if err != nil {
 			t.Fatalf("Pipeline: %v", err)
@@ -2737,14 +2737,14 @@ func TestLibraryServerTimeoutsAndLimits(t *testing.T) {
 			t.Fatalf("greeting: (%v, %d)", err, raw.reply.Code)
 		}
 
-		for _, cmd := range []*smtp.Command{
-			{Command: []byte("EHLO"), Argument: []byte("client")},
-			{Command: []byte("MAIL"), Path: []byte("a@example.com")},
-			{Command: []byte("RCPT"), Path: []byte("r@example.com")},
-			{Command: []byte("DATA")},
+		for _, cmd := range []*smtp.CommandLine{
+			{Verb: []byte("EHLO"), Argument: []byte("client")},
+			{Verb: []byte("MAIL"), Path: []byte("a@example.com")},
+			{Verb: []byte("RCPT"), Path: []byte("r@example.com")},
+			{Verb: []byte("DATA")},
 		} {
 			if err := raw.sendCommandAndRead(cmd); err != nil {
-				t.Fatalf("command %q: %v", cmd.Command, err)
+				t.Fatalf("command %q: %v", cmd.Verb, err)
 			}
 		}
 
@@ -2797,14 +2797,14 @@ func TestLibraryServerTimeoutsAndLimits(t *testing.T) {
 			t.Fatalf("greeting: (%v, %d)", err, raw.reply.Code)
 		}
 
-		for _, cmd := range []*smtp.Command{
-			{Command: []byte("EHLO"), Argument: []byte("client")},
-			{Command: []byte("MAIL"), Path: []byte("a@example.com")},
-			{Command: []byte("RCPT"), Path: []byte("r@example.com")},
-			{Command: []byte("DATA")},
+		for _, cmd := range []*smtp.CommandLine{
+			{Verb: []byte("EHLO"), Argument: []byte("client")},
+			{Verb: []byte("MAIL"), Path: []byte("a@example.com")},
+			{Verb: []byte("RCPT"), Path: []byte("r@example.com")},
+			{Verb: []byte("DATA")},
 		} {
 			if err := raw.sendCommandAndRead(cmd); err != nil {
-				t.Fatalf("command %q: %v", cmd.Command, err)
+				t.Fatalf("command %q: %v", cmd.Verb, err)
 			}
 		}
 
@@ -3223,22 +3223,22 @@ func TestLibraryServerDataErrors(t *testing.T) {
 				t.Fatalf("greeting: (%v, %d)", err, raw.reply.Code)
 			}
 
-			ehlo := smtp.Command{Command: []byte("EHLO"), Argument: []byte("client")}
+			ehlo := smtp.CommandLine{Verb: []byte("EHLO"), Argument: []byte("client")}
 			if err := raw.sendCommandAndRead(&ehlo); err != nil || raw.reply.Code != 250 {
 				t.Fatalf("EHLO: (%v, %d)", err, raw.reply.Code)
 			}
 
-			mail := smtp.Command{Command: []byte("MAIL"), Path: []byte("a@example.com")}
+			mail := smtp.CommandLine{Verb: []byte("MAIL"), Path: []byte("a@example.com")}
 			if err := raw.sendCommandAndRead(&mail); err != nil || raw.reply.Code != 250 {
 				t.Fatalf("MAIL: (%v, %d)", err, raw.reply.Code)
 			}
 
-			rcpt := smtp.Command{Command: []byte("RCPT"), Path: []byte("r@example.com")}
+			rcpt := smtp.CommandLine{Verb: []byte("RCPT"), Path: []byte("r@example.com")}
 			if err := raw.sendCommandAndRead(&rcpt); err != nil || raw.reply.Code != 250 {
 				t.Fatalf("RCPT: (%v, %d)", err, raw.reply.Code)
 			}
 
-			data := smtp.Command{Command: []byte("DATA")}
+			data := smtp.CommandLine{Verb: []byte("DATA")}
 			if err := raw.sendCommandAndRead(&data); err != nil || raw.reply.Code != 354 {
 				t.Fatalf("DATA: (%v, %d)", err, raw.reply.Code)
 			}

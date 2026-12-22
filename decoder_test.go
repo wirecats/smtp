@@ -355,17 +355,17 @@ func TestNewDecoder(t *testing.T) {
 		t.Fatal("NewDecoder returned nil")
 	}
 
-	var cmd Command
-	consumed, err := dec.DecodeCommand([]byte("NOOP\r\n"), &cmd, nil)
+	var cmd CommandLine
+	consumed, err := dec.DecodeCommandLine([]byte("NOOP\r\n"), &cmd, nil)
 	if err != nil || consumed != len("NOOP\r\n") {
-		t.Fatalf("DecodeCommand = (%d, %v)", consumed, err)
+		t.Fatalf("DecodeCommandLine = (%d, %v)", consumed, err)
 	}
 }
 
 func TestBytesParserCompatibility(t *testing.T) {
 	var dec Decoder
 	params := make([]Parameter, 4)
-	var cmd Command
+	var cmd CommandLine
 
 	valid := []struct {
 		wire       string
@@ -386,24 +386,24 @@ func TestBytesParserCompatibility(t *testing.T) {
 	}
 
 	for _, tc := range valid {
-		consumed, err := dec.DecodeCommand([]byte(tc.wire), &cmd, params)
+		consumed, err := dec.DecodeCommandLine([]byte(tc.wire), &cmd, params)
 		if err != nil || consumed != len(tc.wire) {
-			t.Fatalf("DecodeCommand(%q) = (%d, %v)", tc.wire, consumed, err)
+			t.Fatalf("DecodeCommandLine(%q) = (%d, %v)", tc.wire, consumed, err)
 		}
 
 		if len(cmd.Params) != len(tc.wantParams) {
-			t.Fatalf("DecodeCommand(%q) params=%v, want %v", tc.wire, cmd.Params, tc.wantParams)
+			t.Fatalf("DecodeCommandLine(%q) params=%v, want %v", tc.wire, cmd.Params, tc.wantParams)
 		}
 
 		for i := range tc.wantParams {
 			if !bytes.Equal(cmd.Params[i].Key, tc.wantParams[i].Key) ||
 				!bytes.Equal(cmd.Params[i].Value, tc.wantParams[i].Value) ||
 				cmd.Params[i].HasValue != tc.wantParams[i].HasValue {
-				t.Fatalf("DecodeCommand(%q) param %d = %+v, want %+v", tc.wire, i, cmd.Params[i], tc.wantParams[i])
+				t.Fatalf("DecodeCommandLine(%q) param %d = %+v, want %+v", tc.wire, i, cmd.Params[i], tc.wantParams[i])
 			}
 
 			if !tc.wantParams[i].HasValue && cmd.Params[i].Value != nil {
-				t.Fatalf("DecodeCommand(%q) param %d Value=%q, want nil", tc.wire, i, cmd.Params[i].Value)
+				t.Fatalf("DecodeCommandLine(%q) param %d Value=%q, want nil", tc.wire, i, cmd.Params[i].Value)
 			}
 		}
 	}
@@ -424,22 +424,22 @@ func TestBytesParserCompatibility(t *testing.T) {
 	}
 
 	for _, tc := range invalid {
-		consumed, err := dec.DecodeCommand([]byte(tc.wire), &cmd, params)
+		consumed, err := dec.DecodeCommandLine([]byte(tc.wire), &cmd, params)
 		if consumed != 0 || !errors.Is(err, tc.wantErr) {
-			t.Fatalf("DecodeCommand(%q) = (%d, %v), want (0, %v)", tc.wire, consumed, err, tc.wantErr)
+			t.Fatalf("DecodeCommandLine(%q) = (%d, %v), want (0, %v)", tc.wire, consumed, err, tc.wantErr)
 		}
 	}
 
 	// Decoded slices alias the input buffer and reflect later in-place changes.
 	src := []byte("MAIL FROM:<a@example.com> SIZE=123 X=1\r\n")
-	consumed, err := dec.DecodeCommand(src, &cmd, params)
+	consumed, err := dec.DecodeCommandLine(src, &cmd, params)
 	if err != nil || consumed != len(src) {
-		t.Fatalf("alias DecodeCommand = (%d, %v)", consumed, err)
+		t.Fatalf("alias DecodeCommandLine = (%d, %v)", consumed, err)
 	}
 
 	src[0] = 'm'
-	if string(cmd.Command) != "mAIL" {
-		t.Fatalf("Command does not alias input: %q", cmd.Command)
+	if string(cmd.Verb) != "mAIL" {
+		t.Fatalf("Verb does not alias input: %q", cmd.Verb)
 	}
 
 	pathAt := bytes.Index(src, []byte("a@example.com"))
@@ -457,14 +457,14 @@ func TestBytesParserCompatibility(t *testing.T) {
 	// Last '@' selection still works for quoted local parts containing '@'.
 	var enc Encoder
 	dst := make([]byte, MaxCommandLine)
-	quoted := Command{Command: MAIL, Path: []byte("\"u@v\"@example.org")}
-	n, err := enc.EncodeCommand(dst, &quoted)
+	quoted := CommandLine{Verb: CommandMAIL, Path: []byte("\"u@v\"@example.org")}
+	n, err := enc.EncodeCommandLine(dst, &quoted)
 	if err != nil {
-		t.Fatalf("EncodeCommand quoted address: %v", err)
+		t.Fatalf("EncodeCommandLine quoted address: %v", err)
 	}
 
-	consumed, err = dec.DecodeCommand(dst[:n], &cmd, params)
+	consumed, err = dec.DecodeCommandLine(dst[:n], &cmd, params)
 	if err != nil || consumed != n || string(cmd.Path) != "\"u@v\"@example.org" {
-		t.Fatalf("DecodeCommand quoted address = (%d, %q, %v)", consumed, cmd.Path, err)
+		t.Fatalf("DecodeCommandLine quoted address = (%d, %q, %v)", consumed, cmd.Path, err)
 	}
 }

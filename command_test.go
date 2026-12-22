@@ -11,7 +11,7 @@ var (
 	testDecoder Decoder
 )
 
-func TestDecodeCommandMandatory(t *testing.T) {
+func TestDecodeCommandLineMandatory(t *testing.T) {
 	params := make([]Parameter, 8)
 
 	tests := []struct {
@@ -66,10 +66,10 @@ func TestDecodeCommandMandatory(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			clear(params)
 
-			var cmd Command
-			consumed, err := testDecoder.DecodeCommand([]byte(tt.wire), &cmd, params)
+			var cmd CommandLine
+			consumed, err := testDecoder.DecodeCommandLine([]byte(tt.wire), &cmd, params)
 			if err != nil {
-				t.Fatalf("testDecoder.DecodeCommand(%q) error = %v", tt.wire, err)
+				t.Fatalf("testDecoder.DecodeCommandLine(%q) error = %v", tt.wire, err)
 			}
 
 			wantUsed := tt.wantUsed
@@ -81,8 +81,8 @@ func TestDecodeCommandMandatory(t *testing.T) {
 				t.Fatalf("consumed = %d, want %d", consumed, wantUsed)
 			}
 
-			if !bytes.Equal(cmd.Command, tt.wantCommand) {
-				t.Fatalf("Command = %q, want %q", cmd.Command, tt.wantCommand)
+			if !bytes.Equal(cmd.Verb, tt.wantCommand) {
+				t.Fatalf("Verb = %q, want %q", cmd.Verb, tt.wantCommand)
 			}
 
 			if string(cmd.Argument) != tt.wantArg {
@@ -105,37 +105,37 @@ func TestDecodeCommandMandatory(t *testing.T) {
 				}
 			}
 
-			if !bytes.HasPrefix([]byte(tt.wire), cmd.Command) {
-				t.Fatalf("Command = %q is not a view of input", cmd.Command)
+			if !bytes.HasPrefix([]byte(tt.wire), cmd.Verb) {
+				t.Fatalf("Verb = %q is not a view of input", cmd.Verb)
 			}
 		})
 	}
 }
 
-func TestDecodeCommandSplitAtEveryPoint(t *testing.T) {
+func TestDecodeCommandLineSplitAtEveryPoint(t *testing.T) {
 	wire := []byte("MAIL FROM:<a@example.com> SIZE=10\r\n")
 	for split := 0; split < len(wire); split++ {
-		var cmd Command
+		var cmd CommandLine
 		params := make([]Parameter, 2)
-		consumed, err := testDecoder.DecodeCommand(wire[:split], &cmd, params)
+		consumed, err := testDecoder.DecodeCommandLine(wire[:split], &cmd, params)
 		if !errors.Is(err, ErrIncomplete) || consumed != 0 {
 			t.Fatalf("split %d: got (%d, %v), want (0, ErrIncomplete)", split, consumed, err)
 		}
 
-		if len(cmd.Command) != 0 || cmd.Argument != nil || cmd.Path != nil || cmd.Params != nil {
+		if len(cmd.Verb) != 0 || cmd.Argument != nil || cmd.Path != nil || cmd.Params != nil {
 			t.Fatalf("split %d: destination not reset on incomplete: %+v", split, cmd)
 		}
 	}
 
-	var cmd Command
+	var cmd CommandLine
 	params := make([]Parameter, 2)
-	consumed, err := testDecoder.DecodeCommand(wire, &cmd, params)
+	consumed, err := testDecoder.DecodeCommandLine(wire, &cmd, params)
 	if err != nil || consumed != len(wire) {
 		t.Fatalf("full input: got (%d, %v)", consumed, err)
 	}
 }
 
-func TestDecodeCommandErrors(t *testing.T) {
+func TestDecodeCommandLineErrors(t *testing.T) {
 	maxOK := "NOOP " + string(bytes.Repeat([]byte("a"), 505)) + "\r\n"
 	if len(maxOK) != MaxCommandLine {
 		t.Fatalf("fixture length = %d", len(maxOK))
@@ -268,14 +268,14 @@ func TestDecodeCommandErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			params := make([]Parameter, 1)
 
-			var cmd Command
-			cmd.Command = []byte("NOOP")
+			var cmd CommandLine
+			cmd.Verb = []byte("NOOP")
 			cmd.Argument = []byte("stale")
 			cmd.Path = []byte("stale")
 			cmd.Params = params[:1]
 			params[0] = Parameter{Key: []byte("stale"), Value: []byte("stale"), HasValue: true}
 
-			consumed, err := testDecoder.DecodeCommand([]byte(tt.wire), &cmd, params)
+			consumed, err := testDecoder.DecodeCommandLine([]byte(tt.wire), &cmd, params)
 			if tt.wantErr == nil {
 				if err != nil || consumed != len(tt.wire) {
 					t.Fatalf("got (%d, %v), want (%d, nil)", consumed, err, len(tt.wire))
@@ -292,7 +292,7 @@ func TestDecodeCommandErrors(t *testing.T) {
 				t.Fatalf("consumed = %d, want 0", consumed)
 			}
 
-			if len(cmd.Command) != 0 || cmd.Argument != nil || cmd.Path != nil || cmd.Params != nil {
+			if len(cmd.Verb) != 0 || cmd.Argument != nil || cmd.Path != nil || cmd.Params != nil {
 				t.Fatalf("destination not reset on error: %+v", cmd)
 			}
 
@@ -305,11 +305,11 @@ func TestDecodeCommandErrors(t *testing.T) {
 	}
 }
 
-func TestDecodeCommandDescriptorExhaustion(t *testing.T) {
+func TestDecodeCommandLineDescriptorExhaustion(t *testing.T) {
 	src := []byte("MAIL FROM:<a@b> A=1 B=2 C=3\r\n")
 	params := make([]Parameter, 2)
-	var cmd Command
-	consumed, err := testDecoder.DecodeCommand(src, &cmd, params)
+	var cmd CommandLine
+	consumed, err := testDecoder.DecodeCommandLine(src, &cmd, params)
 	if !errors.Is(err, ErrDescriptorExhausted) || consumed != 0 {
 		t.Fatalf("got (%d, %v), want (0, ErrDescriptorExhausted)", consumed, err)
 	}
@@ -325,47 +325,47 @@ func TestDecodeCommandDescriptorExhaustion(t *testing.T) {
 	}
 
 	params = make([]Parameter, 3)
-	consumed, err = testDecoder.DecodeCommand(src, &cmd, params)
+	consumed, err = testDecoder.DecodeCommandLine(src, &cmd, params)
 	if err != nil || consumed != len(src) || len(cmd.Params) != 3 {
 		t.Fatalf("with enough descriptors got (%d, %v, %d params)", consumed, err, len(cmd.Params))
 	}
 }
 
-func TestDecodeCommandNilDestination(t *testing.T) {
-	consumed, err := testDecoder.DecodeCommand([]byte("NOOP\r\n"), nil, nil)
+func TestDecodeCommandLineNilDestination(t *testing.T) {
+	consumed, err := testDecoder.DecodeCommandLine([]byte("NOOP\r\n"), nil, nil)
 	if !errors.Is(err, ErrInvalidArgument) || consumed != 0 {
 		t.Fatalf("got (%d, %v)", consumed, err)
 	}
 }
 
-func TestEncodeCommand(t *testing.T) {
+func TestEncodeCommandLine(t *testing.T) {
 	tests := []struct {
 		name string
-		cmd  Command
+		cmd  CommandLine
 		want string
 	}{
-		{"unknown", Command{Command: []byte("XFOO"), Argument: []byte("bar")}, "XFOO bar\r\n"},
-		{"unknown no arg", Command{Command: []byte("XFOO")}, "XFOO\r\n"},
-		{"ehlo", Command{Command: []byte("EHLO"), Argument: []byte("example.com")}, "EHLO example.com\r\n"},
-		{"helo literal", Command{Command: []byte("HELO"), Argument: []byte("[IPv6:::1]")}, "HELO [IPv6:::1]\r\n"},
-		{"mail null", Command{Command: []byte("MAIL")}, "MAIL FROM:<>\r\n"},
-		{"mail path params", Command{Command: []byte("MAIL"), Path: []byte("a@b"), Params: []Parameter{
+		{"unknown", CommandLine{Verb: []byte("XFOO"), Argument: []byte("bar")}, "XFOO bar\r\n"},
+		{"unknown no arg", CommandLine{Verb: []byte("XFOO")}, "XFOO\r\n"},
+		{"ehlo", CommandLine{Verb: []byte("EHLO"), Argument: []byte("example.com")}, "EHLO example.com\r\n"},
+		{"helo literal", CommandLine{Verb: []byte("HELO"), Argument: []byte("[IPv6:::1]")}, "HELO [IPv6:::1]\r\n"},
+		{"mail null", CommandLine{Verb: []byte("MAIL")}, "MAIL FROM:<>\r\n"},
+		{"mail path params", CommandLine{Verb: []byte("MAIL"), Path: []byte("a@b"), Params: []Parameter{
 			{Key: []byte("SIZE"), Value: []byte("10"), HasValue: true},
 			{Key: []byte("SMTPUTF8")},
 		}}, "MAIL FROM:<a@b> SIZE=10 SMTPUTF8\r\n"},
-		{"rcpt", Command{Command: []byte("RCPT"), Path: []byte("\"a b\"@c")}, "RCPT TO:<\"a b\"@c>\r\n"},
-		{"data", Command{Command: []byte("DATA")}, "DATA\r\n"},
-		{"rset", Command{Command: []byte("RSET")}, "RSET\r\n"},
-		{"noop", Command{Command: []byte("NOOP")}, "NOOP\r\n"},
-		{"noop arg", Command{Command: []byte("NOOP"), Argument: []byte("x y")}, "NOOP x y\r\n"},
-		{"quit", Command{Command: []byte("QUIT")}, "QUIT\r\n"},
-		{"vrfy", Command{Command: []byte("VRFY"), Argument: []byte("user@example.com")}, "VRFY user@example.com\r\n"},
-		{"expn", Command{Command: []byte("EXPN"), Argument: []byte("list")}, "EXPN list\r\n"},
-		{"help", Command{Command: []byte("HELP")}, "HELP\r\n"},
-		{"help arg", Command{Command: []byte("HELP"), Argument: []byte("MAIL")}, "HELP MAIL\r\n"},
-		{"starttls", Command{Command: []byte("STARTTLS")}, "STARTTLS\r\n"},
-		{"auth", Command{Command: []byte("AUTH"), Argument: []byte("PLAIN =")}, "AUTH PLAIN =\r\n"},
-		{"bdat", Command{Command: []byte("BDAT"), Argument: []byte("10 LAST")}, "BDAT 10 LAST\r\n"},
+		{"rcpt", CommandLine{Verb: []byte("RCPT"), Path: []byte("\"a b\"@c")}, "RCPT TO:<\"a b\"@c>\r\n"},
+		{"data", CommandLine{Verb: []byte("DATA")}, "DATA\r\n"},
+		{"rset", CommandLine{Verb: []byte("RSET")}, "RSET\r\n"},
+		{"noop", CommandLine{Verb: []byte("NOOP")}, "NOOP\r\n"},
+		{"noop arg", CommandLine{Verb: []byte("NOOP"), Argument: []byte("x y")}, "NOOP x y\r\n"},
+		{"quit", CommandLine{Verb: []byte("QUIT")}, "QUIT\r\n"},
+		{"vrfy", CommandLine{Verb: []byte("VRFY"), Argument: []byte("user@example.com")}, "VRFY user@example.com\r\n"},
+		{"expn", CommandLine{Verb: []byte("EXPN"), Argument: []byte("list")}, "EXPN list\r\n"},
+		{"help", CommandLine{Verb: []byte("HELP")}, "HELP\r\n"},
+		{"help arg", CommandLine{Verb: []byte("HELP"), Argument: []byte("MAIL")}, "HELP MAIL\r\n"},
+		{"starttls", CommandLine{Verb: []byte("STARTTLS")}, "STARTTLS\r\n"},
+		{"auth", CommandLine{Verb: []byte("AUTH"), Argument: []byte("PLAIN =")}, "AUTH PLAIN =\r\n"},
+		{"bdat", CommandLine{Verb: []byte("BDAT"), Argument: []byte("10 LAST")}, "BDAT 10 LAST\r\n"},
 	}
 
 	for _, tt := range tests {
@@ -373,9 +373,9 @@ func TestEncodeCommand(t *testing.T) {
 			dst := make([]byte, len(tt.want)+2)
 			dst[len(tt.want)] = 0xaa
 			dst[len(tt.want)+1] = 0xbb
-			written, err := testEncoder.EncodeCommand(dst, &tt.cmd)
+			written, err := testEncoder.EncodeCommandLine(dst, &tt.cmd)
 			if err != nil {
-				t.Fatalf("EncodeCommand error = %v", err)
+				t.Fatalf("EncodeCommandLine error = %v", err)
 			}
 
 			if written != len(tt.want) {
@@ -391,7 +391,7 @@ func TestEncodeCommand(t *testing.T) {
 			}
 
 			exact := make([]byte, len(tt.want))
-			written, err = testEncoder.EncodeCommand(exact, &tt.cmd)
+			written, err = testEncoder.EncodeCommandLine(exact, &tt.cmd)
 			if err != nil || written != len(exact) || string(exact) != tt.want {
 				t.Fatalf("exact capacity: (%d, %v, %q)", written, err, exact)
 			}
@@ -402,7 +402,7 @@ func TestEncodeCommand(t *testing.T) {
 					short[i] = 0xcc
 				}
 
-				written, err = testEncoder.EncodeCommand(short, &tt.cmd)
+				written, err = testEncoder.EncodeCommandLine(short, &tt.cmd)
 				if !errors.Is(err, ErrBufferTooSmall) || written != 0 {
 					t.Fatalf("one byte short: (%d, %v)", written, err)
 				}
@@ -417,52 +417,52 @@ func TestEncodeCommand(t *testing.T) {
 	}
 }
 
-func TestEncodeCommandErrors(t *testing.T) {
+func TestEncodeCommandLineErrors(t *testing.T) {
 	tooLongArg := bytes.Repeat([]byte("a"), MaxCommandLine)
 	tooLongPath := append(bytes.Repeat([]byte("a"), MaxPathLength), '@')
 
 	tests := []struct {
 		name    string
-		cmd     *Command
+		cmd     *CommandLine
 		wantErr error
 	}{
 		{"nil", nil, ErrInvalidArgument},
-		{"empty command", &Command{}, ErrInvalidSyntax},
-		{"unknown short", &Command{Command: []byte("ABC")}, ErrInvalidSyntax},
-		{"unknown non-alpha", &Command{Command: []byte("AB1D")}, ErrInvalidSyntax},
-		{"unknown high", &Command{Command: []byte("AB\xc3\xa9")}, ErrUnsupported},
-		{"unknown bad arg", &Command{Command: []byte("XFOO"), Argument: []byte("a\r\nb")}, ErrInvalidSyntax},
-		{"ehlo missing", &Command{Command: []byte("EHLO")}, ErrInvalidSyntax},
-		{"ehlo bad domain", &Command{Command: []byte("EHLO"), Argument: []byte("bad_domain")}, ErrInvalidSyntax},
-		{"ehlo high domain", &Command{Command: []byte("EHLO"), Argument: []byte("\xc3\xa9")}, ErrUnsupported},
-		{"mail bad path", &Command{Command: []byte("MAIL"), Path: []byte("bad")}, ErrInvalidSyntax},
-		{"mail high path", &Command{Command: []byte("MAIL"), Path: []byte("\xc3\xa9@b")}, ErrUnsupported},
-		{"mail path too long", &Command{Command: []byte("MAIL"), Path: tooLongPath}, ErrLimitExceeded},
-		{"rcpt missing path", &Command{Command: []byte("RCPT")}, ErrInvalidSyntax},
-		{"rcpt bad path", &Command{Command: []byte("RCPT"), Path: []byte("a")}, ErrInvalidSyntax},
-		{"params empty key", &Command{Command: []byte("MAIL"), Path: []byte("a@b"), Params: []Parameter{{Key: []byte("KEY")}, {Key: nil}}}, ErrInvalidSyntax},
-		{"params key bad start", &Command{Command: []byte("MAIL"), Path: []byte("a@b"), Params: []Parameter{{Key: []byte("-A")}}}, ErrInvalidSyntax},
-		{"params key bad char", &Command{Command: []byte("MAIL"), Path: []byte("a@b"), Params: []Parameter{{Key: []byte("A_B")}}}, ErrInvalidSyntax},
-		{"params key high", &Command{Command: []byte("MAIL"), Path: []byte("a@b"), Params: []Parameter{{Key: []byte("\xc3\xa9")}}}, ErrUnsupported},
-		{"params empty value", &Command{Command: []byte("MAIL"), Path: []byte("a@b"), Params: []Parameter{{Key: []byte("A"), HasValue: true}}}, ErrInvalidSyntax},
-		{"params value equals", &Command{Command: []byte("MAIL"), Path: []byte("a@b"), Params: []Parameter{{Key: []byte("A"), Value: []byte("B=C"), HasValue: true}}}, ErrInvalidSyntax},
-		{"params value high", &Command{Command: []byte("MAIL"), Path: []byte("a@b"), Params: []Parameter{{Key: []byte("A"), Value: []byte("\xc3\xa9"), HasValue: true}}}, ErrUnsupported},
-		{"params too long", &Command{Command: []byte("MAIL"), Path: []byte("a@b"), Params: []Parameter{{Key: []byte("A"), Value: bytes.Repeat([]byte("x"), 500), HasValue: true}}}, ErrLimitExceeded},
-		{"vrfy missing", &Command{Command: []byte("VRFY")}, ErrInvalidSyntax},
-		{"vrfy crlf", &Command{Command: []byte("VRFY"), Argument: []byte("a\rb")}, ErrInvalidSyntax},
-		{"auth missing", &Command{Command: []byte("AUTH")}, ErrInvalidSyntax},
-		{"auth control", &Command{Command: []byte("AUTH"), Argument: []byte("a\x00")}, ErrInvalidSyntax},
-		{"bdat missing", &Command{Command: []byte("BDAT")}, ErrInvalidSyntax},
-		{"bdat bad", &Command{Command: []byte("BDAT"), Argument: []byte("x")}, ErrInvalidSyntax},
-		{"help crlf", &Command{Command: []byte("HELP"), Argument: []byte("a\nb")}, ErrInvalidSyntax},
-		{"noop leading space", &Command{Command: []byte("NOOP"), Argument: []byte(" x")}, ErrInvalidSyntax},
-		{"noop too long", &Command{Command: []byte("NOOP"), Argument: tooLongArg}, ErrLimitExceeded},
+		{"empty command", &CommandLine{}, ErrInvalidSyntax},
+		{"unknown short", &CommandLine{Verb: []byte("ABC")}, ErrInvalidSyntax},
+		{"unknown non-alpha", &CommandLine{Verb: []byte("AB1D")}, ErrInvalidSyntax},
+		{"unknown high", &CommandLine{Verb: []byte("AB\xc3\xa9")}, ErrUnsupported},
+		{"unknown bad arg", &CommandLine{Verb: []byte("XFOO"), Argument: []byte("a\r\nb")}, ErrInvalidSyntax},
+		{"ehlo missing", &CommandLine{Verb: []byte("EHLO")}, ErrInvalidSyntax},
+		{"ehlo bad domain", &CommandLine{Verb: []byte("EHLO"), Argument: []byte("bad_domain")}, ErrInvalidSyntax},
+		{"ehlo high domain", &CommandLine{Verb: []byte("EHLO"), Argument: []byte("\xc3\xa9")}, ErrUnsupported},
+		{"mail bad path", &CommandLine{Verb: []byte("MAIL"), Path: []byte("bad")}, ErrInvalidSyntax},
+		{"mail high path", &CommandLine{Verb: []byte("MAIL"), Path: []byte("\xc3\xa9@b")}, ErrUnsupported},
+		{"mail path too long", &CommandLine{Verb: []byte("MAIL"), Path: tooLongPath}, ErrLimitExceeded},
+		{"rcpt missing path", &CommandLine{Verb: []byte("RCPT")}, ErrInvalidSyntax},
+		{"rcpt bad path", &CommandLine{Verb: []byte("RCPT"), Path: []byte("a")}, ErrInvalidSyntax},
+		{"params empty key", &CommandLine{Verb: []byte("MAIL"), Path: []byte("a@b"), Params: []Parameter{{Key: []byte("KEY")}, {Key: nil}}}, ErrInvalidSyntax},
+		{"params key bad start", &CommandLine{Verb: []byte("MAIL"), Path: []byte("a@b"), Params: []Parameter{{Key: []byte("-A")}}}, ErrInvalidSyntax},
+		{"params key bad char", &CommandLine{Verb: []byte("MAIL"), Path: []byte("a@b"), Params: []Parameter{{Key: []byte("A_B")}}}, ErrInvalidSyntax},
+		{"params key high", &CommandLine{Verb: []byte("MAIL"), Path: []byte("a@b"), Params: []Parameter{{Key: []byte("\xc3\xa9")}}}, ErrUnsupported},
+		{"params empty value", &CommandLine{Verb: []byte("MAIL"), Path: []byte("a@b"), Params: []Parameter{{Key: []byte("A"), HasValue: true}}}, ErrInvalidSyntax},
+		{"params value equals", &CommandLine{Verb: []byte("MAIL"), Path: []byte("a@b"), Params: []Parameter{{Key: []byte("A"), Value: []byte("B=C"), HasValue: true}}}, ErrInvalidSyntax},
+		{"params value high", &CommandLine{Verb: []byte("MAIL"), Path: []byte("a@b"), Params: []Parameter{{Key: []byte("A"), Value: []byte("\xc3\xa9"), HasValue: true}}}, ErrUnsupported},
+		{"params too long", &CommandLine{Verb: []byte("MAIL"), Path: []byte("a@b"), Params: []Parameter{{Key: []byte("A"), Value: bytes.Repeat([]byte("x"), 500), HasValue: true}}}, ErrLimitExceeded},
+		{"vrfy missing", &CommandLine{Verb: []byte("VRFY")}, ErrInvalidSyntax},
+		{"vrfy crlf", &CommandLine{Verb: []byte("VRFY"), Argument: []byte("a\rb")}, ErrInvalidSyntax},
+		{"auth missing", &CommandLine{Verb: []byte("AUTH")}, ErrInvalidSyntax},
+		{"auth control", &CommandLine{Verb: []byte("AUTH"), Argument: []byte("a\x00")}, ErrInvalidSyntax},
+		{"bdat missing", &CommandLine{Verb: []byte("BDAT")}, ErrInvalidSyntax},
+		{"bdat bad", &CommandLine{Verb: []byte("BDAT"), Argument: []byte("x")}, ErrInvalidSyntax},
+		{"help crlf", &CommandLine{Verb: []byte("HELP"), Argument: []byte("a\nb")}, ErrInvalidSyntax},
+		{"noop leading space", &CommandLine{Verb: []byte("NOOP"), Argument: []byte(" x")}, ErrInvalidSyntax},
+		{"noop too long", &CommandLine{Verb: []byte("NOOP"), Argument: tooLongArg}, ErrLimitExceeded},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dst := make([]byte, 1024)
-			written, err := testEncoder.EncodeCommand(dst, tt.cmd)
+			written, err := testEncoder.EncodeCommandLine(dst, tt.cmd)
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tt.wantErr)
 			}
@@ -495,18 +495,18 @@ func TestCommandResetAndRoundTrip(t *testing.T) {
 		"XFOO arbitrary argument\r\n",
 	}
 
-	var cmd Command
+	var cmd CommandLine
 	params := make([]Parameter, 8)
 
 	for _, fixture := range fixtures {
-		consumed, err := testDecoder.DecodeCommand([]byte(fixture), &cmd, params)
+		consumed, err := testDecoder.DecodeCommandLine([]byte(fixture), &cmd, params)
 		if err != nil || consumed != len(fixture) {
 			t.Fatalf("decode %q: (%d, %v)", fixture, consumed, err)
 		}
 
 		dst := make([]byte, MaxCommandLine)
 		var written int
-		written, err = testEncoder.EncodeCommand(dst, &cmd)
+		written, err = testEncoder.EncodeCommandLine(dst, &cmd)
 		if err != nil {
 			t.Fatalf("encode %q: %v", fixture, err)
 		}
@@ -516,8 +516,8 @@ func TestCommandResetAndRoundTrip(t *testing.T) {
 		}
 	}
 
-	cmd = Command{}
-	if len(cmd.Command) != 0 || cmd.Argument != nil || cmd.Path != nil || cmd.Params != nil {
+	cmd = CommandLine{}
+	if len(cmd.Verb) != 0 || cmd.Argument != nil || cmd.Path != nil || cmd.Params != nil {
 		t.Fatalf("Reset did not clear command: %+v", cmd)
 	}
 
@@ -531,25 +531,25 @@ func TestCommandResetAndRoundTrip(t *testing.T) {
 	}
 
 	// Canonicalize case and reuse the same destination after an error.
-	var reused Command
-	consumed, err := testDecoder.DecodeCommand([]byte("ehlo EXAMPLE.com\r\n"), &reused, params)
-	if err != nil || consumed != 18 || !bytes.Equal(reused.Command, []byte("ehlo")) {
+	var reused CommandLine
+	consumed, err := testDecoder.DecodeCommandLine([]byte("ehlo EXAMPLE.com\r\n"), &reused, params)
+	if err != nil || consumed != 18 || !bytes.Equal(reused.Verb, []byte("ehlo")) {
 		t.Fatalf("lowercase decode: (%d, %v, %+v)", consumed, err, reused)
 	}
 
 	dst := make([]byte, 64)
 	var written int
-	written, err = testEncoder.EncodeCommand(dst, &reused)
+	written, err = testEncoder.EncodeCommandLine(dst, &reused)
 	if err != nil || string(dst[:written]) != "EHLO EXAMPLE.com\r\n" {
 		t.Fatalf("canonical encode: (%d, %v, %q)", written, err, dst[:written])
 	}
 
-	consumed, err = testDecoder.DecodeCommand([]byte("BAD\r\n"), &reused, params)
+	consumed, err = testDecoder.DecodeCommandLine([]byte("BAD\r\n"), &reused, params)
 	if !errors.Is(err, ErrInvalidSyntax) || consumed != 0 {
 		t.Fatalf("reuse error: (%d, %v)", consumed, err)
 	}
 
-	if len(reused.Command) != 0 || reused.Params != nil {
+	if len(reused.Verb) != 0 || reused.Params != nil {
 		t.Fatalf("reused command retains stale data: %+v", reused)
 	}
 }

@@ -9,7 +9,7 @@ import (
 // never constructed dynamically, so returning them does not allocate.
 var (
 	// ErrInvalidArgument reports a nil destination, command, or reply pointer,
-	// or an invalid Command value.
+	// or an invalid CommandLine value.
 	ErrInvalidArgument = errors.New("smtp: invalid argument")
 
 	// ErrIncomplete reports that the input does not yet contain a complete
@@ -39,7 +39,7 @@ var (
 	// ErrUnsupported reports extension semantics that are intentionally not
 	// implemented by this package, such as non-ASCII SMTPUTF8 envelope or reply
 	// text. Extension command words themselves are exposed as raw bytes in
-	// Command.Command.
+	// CommandLine.Verb.
 	ErrUnsupported = errors.New("smtp: unsupported")
 
 	// ErrStartTLSUnavailable is returned by Client.StartTLS when the server did

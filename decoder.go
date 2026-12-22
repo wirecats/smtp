@@ -27,7 +27,7 @@ func NewDecoder(opts ...Option) *Decoder {
 
 // parseParams parses space-separated ESMTP parameters into the supplied
 // descriptor slice and assigns the result to c.Params.
-func (d *Decoder) parseParams(cmd *Command, rest []byte, params []Parameter) error {
+func (d *Decoder) parseParams(cmd *CommandLine, rest []byte, params []Parameter) error {
 	n := 0
 	pos := 0
 
@@ -124,7 +124,7 @@ func (d *Decoder) parseParams(cmd *Command, rest []byte, params []Parameter) err
 }
 
 // parseEnvelope parses "FROM:<path> [params]" or "TO:<path> [params]" into c.
-func (d *Decoder) parseEnvelope(cmd *Command, arg []byte, prefix string, allowNull, allowPostmaster bool, params []Parameter) error {
+func (d *Decoder) parseEnvelope(cmd *CommandLine, arg []byte, prefix string, allowNull, allowPostmaster bool, params []Parameter) error {
 	if len(arg) < len(prefix) || !d.equalFold(arg[:len(prefix)], prefix) {
 		return ErrInvalidSyntax
 	}
@@ -384,7 +384,7 @@ func (d *Decoder) DecodeData(dst, src []byte) (consumed, written int, done bool,
 	return consumed, written, d.state == dataStateDone, nil
 }
 
-// DecodeCommand decodes one SMTP command line from the beginning of src into
+// DecodeCommandLine decodes one SMTP command line from the beginning of src into
 // dst. It returns the number of input bytes consumed, including CRLF.
 //
 // The command line must end with CRLF and must not exceed MaxCommandLine
@@ -397,12 +397,12 @@ func (d *Decoder) DecodeData(dst, src []byte) (consumed, written int, done bool,
 //
 // The len of params is the maximum number of ESMTP parameter descriptors that
 // may be decoded. Each successfully decoded Parameter aliases src.
-func (d *Decoder) DecodeCommand(src []byte, dst *Command, params []Parameter) (int, error) {
+func (d *Decoder) DecodeCommandLine(src []byte, dst *CommandLine, params []Parameter) (int, error) {
 	if dst == nil {
 		return 0, ErrInvalidArgument
 	}
 
-	*dst = Command{}
+	*dst = CommandLine{}
 	clear(params)
 
 	if len(src) == 0 {
@@ -469,12 +469,12 @@ func (d *Decoder) DecodeCommand(src []byte, dst *Command, params []Parameter) (i
 		return 0, ErrInvalidSyntax
 	}
 
-	dst.Command = word
+	dst.Verb = word
 
 	var err error
 
 	switch {
-	case d.equalFold(dst.Command, "EHLO"), d.equalFold(dst.Command, "HELO"):
+	case d.equalFold(dst.Verb, "EHLO"), d.equalFold(dst.Verb, "HELO"):
 		if !hasArg {
 			err = ErrInvalidSyntax
 			break
@@ -485,7 +485,7 @@ func (d *Decoder) DecodeCommand(src []byte, dst *Command, params []Parameter) (i
 			dst.Argument = arg
 		}
 
-	case d.equalFold(dst.Command, "MAIL"):
+	case d.equalFold(dst.Verb, "MAIL"):
 		if !hasArg {
 			err = ErrInvalidSyntax
 			break
@@ -493,7 +493,7 @@ func (d *Decoder) DecodeCommand(src []byte, dst *Command, params []Parameter) (i
 
 		err = d.parseEnvelope(dst, arg, "FROM:", true, false, params)
 
-	case d.equalFold(dst.Command, "RCPT"):
+	case d.equalFold(dst.Verb, "RCPT"):
 		if !hasArg {
 			err = ErrInvalidSyntax
 			break
@@ -501,13 +501,13 @@ func (d *Decoder) DecodeCommand(src []byte, dst *Command, params []Parameter) (i
 
 		err = d.parseEnvelope(dst, arg, "TO:", false, true, params)
 
-	case d.equalFold(dst.Command, "DATA"), d.equalFold(dst.Command, "RSET"),
-		d.equalFold(dst.Command, "QUIT"), d.equalFold(dst.Command, "STARTTLS"):
+	case d.equalFold(dst.Verb, "DATA"), d.equalFold(dst.Verb, "RSET"),
+		d.equalFold(dst.Verb, "QUIT"), d.equalFold(dst.Verb, "STARTTLS"):
 		if hasArg {
 			err = ErrInvalidSyntax
 		}
 
-	case d.equalFold(dst.Command, "VRFY"), d.equalFold(dst.Command, "EXPN"):
+	case d.equalFold(dst.Verb, "VRFY"), d.equalFold(dst.Verb, "EXPN"):
 		if !hasArg {
 			err = ErrInvalidSyntax
 			break
@@ -518,7 +518,7 @@ func (d *Decoder) DecodeCommand(src []byte, dst *Command, params []Parameter) (i
 			dst.Argument = arg
 		}
 
-	case d.equalFold(dst.Command, "HELP"), d.equalFold(dst.Command, "NOOP"):
+	case d.equalFold(dst.Verb, "HELP"), d.equalFold(dst.Verb, "NOOP"):
 		if hasArg {
 			err = d.validateText(arg)
 			if err == nil {
@@ -526,7 +526,7 @@ func (d *Decoder) DecodeCommand(src []byte, dst *Command, params []Parameter) (i
 			}
 		}
 
-	case d.equalFold(dst.Command, "AUTH"):
+	case d.equalFold(dst.Verb, "AUTH"):
 		if !hasArg {
 			err = ErrInvalidSyntax
 			break
@@ -537,7 +537,7 @@ func (d *Decoder) DecodeCommand(src []byte, dst *Command, params []Parameter) (i
 			dst.Argument = arg
 		}
 
-	case d.equalFold(dst.Command, "BDAT"):
+	case d.equalFold(dst.Verb, "BDAT"):
 		if !hasArg {
 			err = ErrInvalidSyntax
 			break
@@ -558,7 +558,7 @@ func (d *Decoder) DecodeCommand(src []byte, dst *Command, params []Parameter) (i
 	}
 
 	if err != nil {
-		*dst = Command{}
+		*dst = CommandLine{}
 		return 0, err
 	}
 

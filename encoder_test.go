@@ -221,24 +221,24 @@ func TestEncoderErrors(t *testing.T) {
 	}
 }
 
-func TestCommandLength(t *testing.T) {
+func TestCommandLineLength(t *testing.T) {
 	wire := []byte("MAIL FROM:<a@example.com> SIZE=10\r\n")
-	var cmd Command
+	var cmd CommandLine
 	params := make([]Parameter, 2)
-	consumed, err := testDecoder.DecodeCommand(wire, &cmd, params)
+	consumed, err := testDecoder.DecodeCommandLine(wire, &cmd, params)
 	if err != nil || consumed != len(wire) {
-		t.Fatalf("DecodeCommand: (%d, %v)", consumed, err)
+		t.Fatalf("DecodeCommandLine: (%d, %v)", consumed, err)
 	}
 
 	var n int
-	n, err = testEncoder.CommandLength(&cmd)
+	n, err = testEncoder.CommandLineLength(&cmd)
 	if err != nil || n != len(wire) {
-		t.Fatalf("CommandLength = (%d, %v), want (%d, nil)", n, err, len(wire))
+		t.Fatalf("CommandLineLength = (%d, %v), want (%d, nil)", n, err, len(wire))
 	}
 
-	_, err = testEncoder.CommandLength(nil)
+	_, err = testEncoder.CommandLineLength(nil)
 	if !errors.Is(err, ErrInvalidArgument) {
-		t.Fatalf("testEncoder.CommandLength(nil) err = %v", err)
+		t.Fatalf("testEncoder.CommandLineLength(nil) err = %v", err)
 	}
 }
 
@@ -269,11 +269,11 @@ func TestNewEncoder(t *testing.T) {
 		t.Fatal("NewEncoder returned nil")
 	}
 
-	cmd := Command{Command: MAIL, Path: []byte("sender@example.com")}
+	cmd := CommandLine{Verb: CommandMAIL, Path: []byte("sender@example.com")}
 	dst := make([]byte, MaxCommandLine)
-	n, err := enc.EncodeCommand(dst, &cmd)
+	n, err := enc.EncodeCommandLine(dst, &cmd)
 	if err != nil || n == 0 {
-		t.Fatalf("EncodeCommand = (%d, %v)", n, err)
+		t.Fatalf("EncodeCommandLine = (%d, %v)", n, err)
 	}
 }
 
@@ -480,29 +480,29 @@ func TestSMTPUTF8Validation(t *testing.T) {
 		t.Fatalf("UTF-8 ValidateMessage: %v", err)
 	}
 
-	cmd := Command{
-		Command: MAIL,
-		Path:    []byte("почта@пример.рф"),
-		Params:  []Parameter{{Key: []byte("SMTPUTF8")}},
+	cmd := CommandLine{
+		Verb:   CommandMAIL,
+		Path:   []byte("почта@пример.рф"),
+		Params: []Parameter{{Key: []byte("SMTPUTF8")}},
 	}
 	dst := make([]byte, MaxCommandLine)
-	n, err := enc.EncodeCommand(dst, &cmd)
+	n, err := enc.EncodeCommandLine(dst, &cmd)
 	if err != nil {
-		t.Fatalf("EncodeCommand UTF-8: %v", err)
+		t.Fatalf("EncodeCommandLine UTF-8: %v", err)
 	}
 
 	dec := NewDecoder()
-	var decoded Command
+	var decoded CommandLine
 	params := make([]Parameter, 4)
-	_, err = dec.DecodeCommand(dst[:n], &decoded, params)
+	_, err = dec.DecodeCommandLine(dst[:n], &decoded, params)
 	if !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("strict DecodeCommand = %v, want ErrUnsupported", err)
+		t.Fatalf("strict DecodeCommandLine = %v, want ErrUnsupported", err)
 	}
 
 	dec = NewDecoder(WithSMTPUTF8(true))
-	consumed, err := dec.DecodeCommand(dst[:n], &decoded, params)
+	consumed, err := dec.DecodeCommandLine(dst[:n], &decoded, params)
 	if err != nil || consumed != n {
-		t.Fatalf("UTF-8 DecodeCommand = (%d, %v), want %d", consumed, err, n)
+		t.Fatalf("UTF-8 DecodeCommandLine = (%d, %v), want %d", consumed, err, n)
 	}
 
 	if string(decoded.Path) != "почта@пример.рф" {
@@ -587,11 +587,11 @@ func TestAddressLiteralValidation(t *testing.T) {
 		t.Fatalf("ValidateMailbox address literal = %v", err)
 	}
 
-	cmd := Command{Command: MAIL, Path: []byte("a@[tag:x>y]")}
+	cmd := CommandLine{Verb: CommandMAIL, Path: []byte("a@[tag:x>y]")}
 	dst := make([]byte, MaxCommandLine)
-	n, err := enc.EncodeCommand(dst, &cmd)
+	n, err := enc.EncodeCommandLine(dst, &cmd)
 	if err != nil {
-		t.Fatalf("EncodeCommand: %v", err)
+		t.Fatalf("EncodeCommandLine: %v", err)
 	}
 
 	if string(dst[:n]) != "MAIL FROM:<a@[tag:x>y]>\r\n" {
@@ -599,82 +599,82 @@ func TestAddressLiteralValidation(t *testing.T) {
 	}
 
 	dec := NewDecoder()
-	var decoded Command
+	var decoded CommandLine
 	params := make([]Parameter, 4)
-	consumed, err := dec.DecodeCommand(dst[:n], &decoded, params)
+	consumed, err := dec.DecodeCommandLine(dst[:n], &decoded, params)
 	if err != nil || consumed != n || string(decoded.Path) != "a@[tag:x>y]" {
-		t.Fatalf("DecodeCommand = (%d, %q, %v)", consumed, decoded.Path, err)
+		t.Fatalf("DecodeCommandLine = (%d, %q, %v)", consumed, decoded.Path, err)
 	}
 
 	rcpt := []byte("RCPT TO:<a@[tag:x>y]>\r\n")
-	consumed, err = dec.DecodeCommand(rcpt, &decoded, params)
+	consumed, err = dec.DecodeCommandLine(rcpt, &decoded, params)
 	if err != nil || consumed != len(rcpt) || string(decoded.Path) != "a@[tag:x>y]" {
-		t.Fatalf("DecodeCommand RCPT = (%d, %q, %v)", consumed, decoded.Path, err)
+		t.Fatalf("DecodeCommandLine RCPT = (%d, %q, %v)", consumed, decoded.Path, err)
 	}
 
 	badEHLO := []byte("EHLO [IPv6:1:2:3]\r\n")
-	if _, err := dec.DecodeCommand(badEHLO, &decoded, nil); !errors.Is(err, ErrInvalidSyntax) {
-		t.Fatalf("DecodeCommand invalid IPv6 = %v, want ErrInvalidSyntax", err)
+	if _, err := dec.DecodeCommandLine(badEHLO, &decoded, nil); !errors.Is(err, ErrInvalidSyntax) {
+		t.Fatalf("DecodeCommandLine invalid IPv6 = %v, want ErrInvalidSyntax", err)
 	}
 }
 
 func TestExportedCommandVarsDoNotBreakRecognition(t *testing.T) {
-	original := EHLO[0]
+	original := CommandEHLO[0]
 	t.Cleanup(func() {
-		EHLO[0] = original
+		CommandEHLO[0] = original
 	})
-	EHLO[0] = 'X'
+	CommandEHLO[0] = 'X'
 
 	var dec Decoder
-	var cmd Command
-	consumed, err := dec.DecodeCommand([]byte("EHLO example.com\r\n"), &cmd, nil)
+	var cmd CommandLine
+	consumed, err := dec.DecodeCommandLine([]byte("EHLO example.com\r\n"), &cmd, nil)
 	if err != nil || consumed != len("EHLO example.com\r\n") {
-		t.Fatalf("DecodeCommand after mutating EHLO = (%d, %v)", consumed, err)
+		t.Fatalf("DecodeCommandLine after mutating EHLO = (%d, %v)", consumed, err)
 	}
 
 	var enc Encoder
-	encodeCmd := Command{Command: []byte("EHLO"), Argument: []byte("example.com")}
+	encodeCmd := CommandLine{Verb: []byte("EHLO"), Argument: []byte("example.com")}
 	dst := make([]byte, MaxCommandLine)
-	n, err := enc.EncodeCommand(dst, &encodeCmd)
+	n, err := enc.EncodeCommandLine(dst, &encodeCmd)
 	if err != nil || string(dst[:n]) != "EHLO example.com\r\n" {
-		t.Fatalf("EncodeCommand after mutating EHLO = (%d, %q, %v)", n, dst[:n], err)
+		t.Fatalf("EncodeCommandLine after mutating EHLO = (%d, %q, %v)", n, dst[:n], err)
 	}
 }
 
 func TestRFC5321Compatibility(t *testing.T) {
 	dec := NewDecoder()
 	params := make([]Parameter, 4)
-	var cmd Command
+	var cmd CommandLine
 
 	for _, wire := range []string{
 		"RCPT TO:<Postmaster>\r\n",
 		"RCPT TO:<postmaster>\r\n",
 		"RCPT TO:<POSTMASTER>\r\n",
 	} {
-		consumed, err := dec.DecodeCommand([]byte(wire), &cmd, params)
+		consumed, err := dec.DecodeCommandLine([]byte(wire), &cmd, params)
 		if err != nil || consumed != len(wire) {
-			t.Fatalf("DecodeCommand(%q) = (%d, %v)", wire, consumed, err)
+			t.Fatalf("DecodeCommandLine(%q) = (%d, %v)", wire, consumed, err)
 		}
 
 		if len(cmd.Path) == 0 {
-			t.Fatalf("DecodeCommand(%q) empty path", wire)
+			t.Fatalf("DecodeCommandLine(%q) empty path", wire)
 		}
 	}
 
-	if _, err := dec.DecodeCommand([]byte("MAIL FROM:<Postmaster>\r\n"), &cmd, params); !errors.Is(err, ErrInvalidSyntax) {
+	if _, err := dec.DecodeCommandLine([]byte("MAIL FROM:<Postmaster>\r\n"), &cmd, params); !errors.Is(err, ErrInvalidSyntax) {
 		t.Fatalf("MAIL Postmaster = %v, want ErrInvalidSyntax", err)
 	}
 
 	enc := NewEncoder()
 	dst := make([]byte, MaxCommandLine)
-	rcpt := Command{Command: RCPT, Path: []byte("Postmaster")}
-	n, err := enc.EncodeCommand(dst, &rcpt)
+	rcpt := CommandLine{Verb: CommandRCPT, Path: []byte("Postmaster")}
+	n, err := enc.EncodeCommandLine(dst, &rcpt)
 	if err != nil || string(dst[:n]) != "RCPT TO:<Postmaster>\r\n" {
-		t.Fatalf("EncodeCommand RCPT Postmaster = (%d, %q, %v)", n, dst[:n], err)
+		t.Fatalf("EncodeCommandLine RCPT Postmaster = (%d, %q, %v)", n, dst[:n], err)
 	}
 
-	mail := Command{Command: MAIL, Path: []byte("Postmaster")}
-	if _, err := enc.EncodeCommand(dst, &mail); !errors.Is(err, ErrInvalidSyntax) {
-		t.Fatalf("EncodeCommand MAIL Postmaster = %v, want ErrInvalidSyntax", err)
+	mail := CommandLine{Verb: CommandMAIL, Path: []byte("Postmaster")}
+	if _, err := enc.EncodeCommandLine(dst, &mail); !errors.Is(err, ErrInvalidSyntax) {
+		t.Fatalf("EncodeCommandLine MAIL Postmaster = %v, want ErrInvalidSyntax", err)
 	}
 }
