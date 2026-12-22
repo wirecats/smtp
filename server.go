@@ -938,7 +938,12 @@ func (s *serverSession) abortBDAT(err error) {
 	}
 
 	if s.bdatResult != nil {
-		<-s.bdatResult
+		if resultErr := <-s.bdatResult; resultErr != nil &&
+			!errors.Is(resultErr, io.ErrUnexpectedEOF) &&
+			!errors.Is(resultErr, ErrMessageTooLarge) {
+			log.Printf("smtp: BDAT handler: %v", resultErr)
+		}
+
 		s.bdatResult = nil
 	}
 

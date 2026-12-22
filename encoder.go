@@ -785,8 +785,7 @@ func (e *Encoder) EncodeData(dst, src []byte, final bool) (consumed, written int
 				}
 
 				if len(dst)-written >= 2 {
-					dst[written] = '.'
-					dst[written+1] = '.'
+					copy(dst[written:], "..")
 					written += 2
 					consumed++
 					e.inLine = true

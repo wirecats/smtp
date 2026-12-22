@@ -4195,7 +4195,10 @@ func TestLibraryServerLifecycle(t *testing.T) {
 		}
 
 		select {
-		case <-clientDone:
+		case clientErr := <-clientDone:
+			if clientErr == nil {
+				t.Log("client finished cleanly after server stop")
+			}
 		case <-time.After(2 * time.Second):
 			t.Fatal("client goroutine did not finish")
 		}
