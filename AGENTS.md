@@ -381,3 +381,12 @@ Never use named return parameters (named result values) in Go code in this repos
 function and method signatures, declare local variables explicitly, and return explicit expressions. Naked returns are
 prohibited. Do not introduce named results for convenience, documentation, deferred mutation, or any other reason.
 This rule concerns result parameters, not ordinary input parameters.
+
+## 14. Do not invent context or unstated requirements
+
+Base decisions only on the explicitly stated task, the current repository state, and explicitly given constraints. Do
+not infer or add unrequested context: backward compatibility, migration notes, change history, comparisons with previous
+versions, requirements of hypothetical external consumers, legacy/deprecated caveats, or other consequences that were
+not requested. If information needed for a decision is missing, ask a question or state the assumption explicitly
+rather than filling it in silently. When changing code or documentation, describe only actual current behavior; do not
+add anything that was not explicitly requested.
