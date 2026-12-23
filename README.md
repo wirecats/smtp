@@ -1,31 +1,9 @@
 # smtp
 
-Transport-independent RFC 5321 SMTP wire syntax for Go 1.27+, with
-caller-owned memory and zero-allocation `Encoder`/`Decoder` codecs.
+Transport-independent RFC 5321 SMTP wire codec for Go 1.27+, with caller-owned
+memory and zero-allocation `Encoder`, `Decoder`, and `Validator` types.
 
-Module path: `github.com/wirecats/smtp` (neutral placeholder; package is at the
-module root).
-
-## Breaking change: Client and Server removed
-
-`wirecats/smtp` is now a standalone SMTP wire codec. The high-level `Client` and
-`Server` session implementations were removed because connection management,
-pooling, buffering, concurrency, deadlines, TLS, authentication, and MTA
-semantics belong in a session library such as `wirecats/post`.
-
-The following public APIs and examples were removed:
-
-- `Client`, `ClientConfig`, `Capability`, `NewClient`
-- `Server`, `ServerConfig`, `NewServer`, `Envelope`, `MessageHandler`,
-  `HandlerFunc`, `Authenticator`, `AuthenticatorFunc`
-- `ReplyError`, `ErrStartTLSUnavailable`, `ErrDeliveryUnknown`,
-  `ErrMessageTooLarge`
-- `example/client` and `example/server`
-
-The codec API and DTOs remain: `Encoder`, `Decoder`, `Validator`, `Option`,
-`WithSMTPUTF8`, `NewEncoder`, `NewDecoder`, `NewValidator`, `CommandLine`,
-`Parameter`, `Reply`, `ReplyLine`, `Message`, `Header`, the `Command*`
-variables, the `Max*` constants, and the codec sentinel errors.
+Module path: `github.com/wirecats/smtp` (package is at the module root).
 
 ## Installation
 
@@ -223,7 +201,7 @@ The codec implements:
 - RFC 5321 fixed wire limits: command/reply lines (512 octets including CRLF),
   DATA text lines (1000 octets including CRLF), paths (256 octets), local-parts
   (64 octets), and domains (255 octets) (RFC 5321 section 4.5.3.1).
-- Extension wire syntax currently exposed by the codec: `BDAT` command grammar
+- Extension wire syntax supported by the codec: `BDAT` command grammar
   (`BDAT SP 1*DIGIT [SP LAST] CRLF`) from RFC 3030 section 2; generic ESMTP
   parameter syntax used by DSN parameters `NOTIFY`, `ORCPT`, `RET`, and `ENVID`
   from RFC 3461 sections 4.1-4.4; and optional RFC 6531 UTF-8 validation for
@@ -291,8 +269,8 @@ mailboxes; it rejects any encoded header line or normalized body line longer
 than 998 octets (excluding CRLF) with `ErrLimitExceeded`. Header folding and
 MIME encoding are not performed, so callers must pre-fold/encode long values
 (including long `To` recipient lists). Non-ASCII header values require
-`WithSMTPUTF8(true)` on the Encoder. The codec still treats mail data as opaque
-bytes and does not parse MIME or RFC 5322 messages.
+`WithSMTPUTF8(true)` on the Encoder or Validator. The codec treats mail data as
+opaque bytes and does not parse MIME or RFC 5322 messages.
 
 ## Ownership and lifetime
 
@@ -304,6 +282,7 @@ bytes and does not parse MIME or RFC 5322 messages.
 | `Message` input fields                 | Caller-owned; copied into `dst` only by `EncodeMessage`.                    |
 | `EncodeMessage` destination            | Caller-owned `[]byte` sized with `MessageLength`; no hidden allocation.     |
 | `Encoder` / `Decoder`                  | DTO fields/views plus scalar DATA state; `Reset` reuses without allocation. |
+| `Validator`                            | Stateless after configuration; safe for concurrent use.                     |
 
 `DecodeCommandLine` and `DecodeReply` reset the destination and clear all supplied
 descriptor entries before decoding and on error. The codec never retains
@@ -377,7 +356,7 @@ Tested with `go1.27.0`, `linux/amd64`, AMD Ryzen 7 9800X3D:
 - RFC-derived protocol regression tests in `rfc_test.go` verify literal wire
   fixtures for RFC 5321, RFC 3030, RFC 3461, and RFC 6531, with links to the
   relevant RFC sections.
-- Fuzzing (2s each in this run): `FuzzDecodeCommandLine`, `FuzzDecodeReply`,
+- Fuzzing (2s per target): `FuzzDecodeCommandLine`, `FuzzDecodeReply`,
   `FuzzDecodeData`, `FuzzCommandRoundTrip`, `FuzzReplyRoundTrip`, and
   `FuzzDataRoundTrip` pass.
 
@@ -428,9 +407,6 @@ Command: `go test -run '^$' -bench . -benchmem .`
 | `BenchmarkDecodeDataInsufficientCapacity`              | 10        | 1.641 | 6093.24 | 0 | 0 |
 | `BenchmarkReuseCommand`                                | 49        | 113.0 | 433.67 | 0 | 0 |
 
-Compared with the previous codec baseline, all 20 codec benchmarks still report
-**0 B/op, 0 allocs/op**; ns/op and throughput are within normal run-to-run
-variance (for example, `BenchmarkEncodeData` 3988 ns/op vs. 4005 ns/op and
-`BenchmarkDecodeData` 3378 ns/op vs. 3303 ns/op). The removed client/server and
-message-assembly benchmarks were session/transport benchmarks outside the
-codec's scope.
+All 20 codec benchmarks report **0 B/op, 0 allocs/op**; measurements cover
+codec operations only and are independent of network transport and session
+behavior.
