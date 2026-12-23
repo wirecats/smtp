@@ -14,7 +14,7 @@ const (
 // not safe for concurrent mutation; independent encoders may be used
 // concurrently.
 type Encoder struct {
-	syntax
+	Validator
 
 	inLine    bool
 	afterCR   bool
@@ -22,10 +22,10 @@ type Encoder struct {
 	done      bool
 	termPos   uint8
 	lineLen   int
-	smtpUTF8  bool
 }
 
-// Option configures an Encoder or Decoder created by NewEncoder or NewDecoder.
+// Option configures a Validator, Encoder, or Decoder created by NewValidator,
+// NewEncoder, or NewDecoder.
 type Option func(*codecOptions)
 
 type codecOptions struct {
@@ -155,209 +155,6 @@ func (*Encoder) writeReply(dst []byte, r *Reply) int {
 	}
 
 	return pos
-}
-
-// ValidateHeaderName reports whether name is a valid RFC 5322 header field name.
-func (e *Encoder) ValidateHeaderName(name string) error {
-	return e.validateHeaderName(name)
-}
-
-// ValidateHeaderValue reports whether value is safe as a message header or envelope value.
-// With SMTPUTF8 disabled, non-ASCII bytes are rejected with ErrUnsupported;
-// with SMTPUTF8 enabled, valid UTF-8 is accepted.
-func (e *Encoder) ValidateHeaderValue(value string) error {
-	return e.validateHeaderValue(value, e.smtpUTF8)
-}
-
-// ValidateDomain reports whether domain is a valid RFC 5321 Domain or
-// address-literal. It returns ErrInvalidSyntax, ErrLimitExceeded, or
-// ErrUnsupported on failure.
-func (e *Encoder) ValidateDomain(domain string) error {
-	return e.validateDomainBytes([]byte(domain), e.smtpUTF8)
-}
-
-// ValidateMailbox reports whether mailbox is a valid RFC 5321 Mailbox without
-// surrounding angle brackets. Source routes (A-d-l ":" Mailbox) are rejected
-// with ErrInvalidSyntax. It returns ErrInvalidSyntax, ErrLimitExceeded, or
-// ErrUnsupported on failure.
-func (e *Encoder) ValidateMailbox(mailbox string) error {
-	return e.validateMailboxBytes([]byte(mailbox), e.smtpUTF8)
-}
-
-// ValidateAddressLiteral reports whether literal is a valid RFC 5321
-// address-literal including its surrounding square brackets.
-func (e *Encoder) ValidateAddressLiteral(literal string) error {
-	if len(literal) < 2 || literal[0] != '[' || literal[len(literal)-1] != ']' {
-		return ErrInvalidSyntax
-	}
-
-	return e.validateAddressLiteralBytes([]byte(literal[1 : len(literal)-1]))
-}
-
-// ValidateCommandArgument reports whether argument is safe printable ASCII
-// text for an SMTP command argument. It rejects non-ASCII bytes, CR/LF,
-// control characters (except tab), and a leading space.
-func (e *Encoder) ValidateCommandArgument(argument string) error {
-	return e.validateText([]byte(argument))
-}
-
-// ValidateReplyText reports whether text is valid SMTP reply text. It rejects
-// non-ASCII bytes, CR/LF, and control characters (except tab).
-func (e *Encoder) ValidateReplyText(text string) error {
-	return e.validateReplyTextBytes([]byte(text))
-}
-
-// ValidateBDATArgument reports whether argument is a valid BDAT argument:
-// a 1-20 digit chunk size, optionally followed by a space and LAST
-// (case-insensitive).
-func (e *Encoder) ValidateBDATArgument(argument string) error {
-	return e.validateBDATArgumentBytes([]byte(argument))
-}
-
-// ValidateReplyCode reports whether code is a valid 2xx-5xx SMTP reply code.
-func (e *Encoder) ValidateReplyCode(code int) error {
-	if !e.validCode(code) {
-		return ErrInvalidSyntax
-	}
-
-	return nil
-}
-
-// ValidateMessage validates the message envelope fields, subject, headers, and
-// encoded physical line lengths. From (unless empty for the null reverse path)
-// and every recipient must be valid RFC 5321 mailboxes; invalid paths return
-// ErrInvalidSyntax/ErrLimitExceeded/ErrUnsupported before any SMTP transaction
-// begins. CR/LF injection and invalid header names return ErrInvalidSyntax, and
-// any encoded header or normalized body line exceeding MaxDataLine-2 octets
-// (998, excluding CRLF) returns ErrLimitExceeded. Header folding and MIME
-// encoding are not performed; callers must keep each header or body line within
-// the limit or encode/fold values themselves.
-func (e *Encoder) ValidateMessage(m *Message) error {
-	if m == nil {
-		return ErrInvalidArgument
-	}
-
-	maxLine := MaxDataLine - 2
-
-	if err := e.ValidateHeaderValue(m.From); err != nil {
-		return err
-	}
-
-	if m.From != "" {
-		if err := e.validateMailboxBytes([]byte(m.From), e.smtpUTF8); err != nil {
-			return err
-		}
-	}
-
-	if m.From != "" && len("From: ")+len(m.From) > maxLine {
-		return ErrLimitExceeded
-	}
-
-	for _, recipient := range m.Recipients {
-		if err := e.ValidateHeaderValue(recipient); err != nil {
-			return err
-		}
-
-		if err := e.validateMailboxBytes([]byte(recipient), e.smtpUTF8); err != nil {
-			return err
-		}
-	}
-
-	if len(m.Recipients) > 0 {
-		lineLen := len("To: ")
-		for i, recipient := range m.Recipients {
-			if i > 0 {
-				lineLen += 2
-			}
-
-			lineLen += len(recipient)
-		}
-
-		if lineLen > maxLine {
-			return ErrLimitExceeded
-		}
-	}
-
-	if err := e.ValidateHeaderValue(m.Subject); err != nil {
-		return err
-	}
-
-	if m.Subject != "" && len("Subject: ")+len(m.Subject) > maxLine {
-		return ErrLimitExceeded
-	}
-
-	for i := range m.Headers {
-		h := &m.Headers[i]
-		if err := e.ValidateHeaderName(h.Name); err != nil {
-			return err
-		}
-
-		if err := e.ValidateHeaderValue(h.Value); err != nil {
-			return err
-		}
-
-		if len(h.Name)+2+len(h.Value) > maxLine {
-			return ErrLimitExceeded
-		}
-	}
-
-	for pos := 0; pos < len(m.Body); {
-		lineEnd, next := e.nextBodyLine(m.Body, pos)
-		if lineEnd-pos > maxLine {
-			return ErrLimitExceeded
-		}
-
-		pos = next
-	}
-
-	return nil
-}
-
-// encodeSimpleReply encodes a single-line reply from a string without creating
-// a byte slice copy of text.
-func (e *Encoder) encodeSimpleReply(dst []byte, code int, text string) (int, error) {
-	if !e.validCode(code) {
-		return 0, ErrInvalidSyntax
-	}
-
-	for i := 0; i < len(text); i++ {
-		x := text[i]
-		if x >= 0x80 {
-			return 0, ErrUnsupported
-		}
-
-		if x == '\r' || x == '\n' {
-			return 0, ErrInvalidSyntax
-		}
-
-		if x == '\t' {
-			continue
-		}
-
-		if x < 0x20 || x == 0x7f {
-			return 0, ErrInvalidSyntax
-		}
-	}
-
-	n := len(text) + 6
-	if n > MaxReplyLine {
-		return 0, ErrLimitExceeded
-	}
-
-	if len(dst) < n {
-		return 0, ErrBufferTooSmall
-	}
-
-	const digitBytes = "0123456789"
-
-	dst[0] = digitBytes[(code/100)%10]
-	dst[1] = digitBytes[(code/10)%10]
-	dst[2] = digitBytes[code%10]
-	dst[3] = ' '
-	copy(dst[4:], text)
-	dst[4+len(text)] = '\r'
-	dst[5+len(text)] = '\n'
-	return n, nil
 }
 
 // CommandLineLength validates cmd and returns the exact encoded byte length,
@@ -716,27 +513,35 @@ func (e *Encoder) EncodeMessage(dst []byte, m *Message) (int, error) {
 
 // EncodeData encodes up to len(src) bytes of message content into dst and, when
 // final is true and all content is consumed, appends the ".\r\n" terminator.
+// It returns the number of source bytes consumed, the number of destination
+// bytes written, and an error, in that order.
 //
 // Source bytes are consumed once and never retained; written output is valid
-// immediately. If dst fills before all input or the terminator can be written,
-// EncodeData returns ErrBufferTooSmall together with the exact consumed and
-// written counts. The caller may call EncodeData again with remaining slices and
-// the same final flag to continue. Any non-empty destination can make progress;
-// a zero-length destination may return zero progress until space is supplied.
-// The done result is true once the terminator has been fully written; further
-// calls return done without consuming input.
+// immediately. On success with final false, all supplied source bytes have
+// been consumed. On success with final true, all supplied source bytes have
+// been consumed and the DATA terminator has been fully emitted. If dst fills
+// before all input or the terminator can be written, EncodeData returns
+// ErrBufferTooSmall together with the exact consumed and written counts. The
+// caller may call EncodeData again with remaining slices and the same final
+// flag to continue. Any non-empty destination can make progress; a zero-length
+// destination may return zero progress until space is supplied.
+//
+// After the terminator has been emitted, further EncodeData calls return
+// ErrDataComplete without consuming input until Reset is called.
 //
 // On ErrInvalidSyntax or ErrLimitExceeded, consumed identifies the valid
 // processed prefix and written bytes are the output produced before the
 // offending input byte; the stream is invalid and the caller should discard it
 // and call Reset. The offending byte is not consumed.
-func (e *Encoder) EncodeData(dst, src []byte, final bool) (consumed, written int, done bool, err error) {
+func (e *Encoder) EncodeData(dst, src []byte, final bool) (int, int, error) {
+	consumed, written := 0, 0
+
 	if e == nil {
-		return 0, 0, false, ErrInvalidArgument
+		return 0, 0, ErrInvalidArgument
 	}
 
 	if e.done {
-		return 0, 0, true, nil
+		return 0, 0, ErrDataComplete
 	}
 
 	for consumed < len(src) {
@@ -744,11 +549,11 @@ func (e *Encoder) EncodeData(dst, src []byte, final bool) (consumed, written int
 
 		if e.prefixDot {
 			if x != '.' {
-				return consumed, written, false, ErrInvalidSyntax
+				return consumed, written, ErrInvalidSyntax
 			}
 
 			if written >= len(dst) {
-				return consumed, written, false, ErrBufferTooSmall
+				return consumed, written, ErrBufferTooSmall
 			}
 
 			dst[written] = '.'
@@ -762,11 +567,11 @@ func (e *Encoder) EncodeData(dst, src []byte, final bool) (consumed, written int
 
 		if e.afterCR {
 			if x != '\n' {
-				return consumed, written, false, ErrInvalidSyntax
+				return consumed, written, ErrInvalidSyntax
 			}
 
 			if written >= len(dst) {
-				return consumed, written, false, ErrBufferTooSmall
+				return consumed, written, ErrBufferTooSmall
 			}
 
 			dst[written] = '\n'
@@ -781,7 +586,7 @@ func (e *Encoder) EncodeData(dst, src []byte, final bool) (consumed, written int
 		if !e.inLine {
 			if x == '.' {
 				if e.lineLen >= MaxDataLine-2 {
-					return consumed, written, false, ErrLimitExceeded
+					return consumed, written, ErrLimitExceeded
 				}
 
 				if len(dst)-written >= 2 {
@@ -794,18 +599,18 @@ func (e *Encoder) EncodeData(dst, src []byte, final bool) (consumed, written int
 				}
 
 				if written >= len(dst) {
-					return consumed, written, false, ErrBufferTooSmall
+					return consumed, written, ErrBufferTooSmall
 				}
 
 				dst[written] = '.'
 				written++
 				e.prefixDot = true
-				return consumed, written, false, ErrBufferTooSmall
+				return consumed, written, ErrBufferTooSmall
 			}
 
 			if x == '\r' {
 				if written >= len(dst) {
-					return consumed, written, false, ErrBufferTooSmall
+					return consumed, written, ErrBufferTooSmall
 				}
 
 				dst[written] = '\r'
@@ -816,15 +621,15 @@ func (e *Encoder) EncodeData(dst, src []byte, final bool) (consumed, written int
 			}
 
 			if x == '\n' {
-				return consumed, written, false, ErrInvalidSyntax
+				return consumed, written, ErrInvalidSyntax
 			}
 
 			if e.lineLen >= MaxDataLine-2 {
-				return consumed, written, false, ErrLimitExceeded
+				return consumed, written, ErrLimitExceeded
 			}
 
 			if written >= len(dst) {
-				return consumed, written, false, ErrBufferTooSmall
+				return consumed, written, ErrBufferTooSmall
 			}
 
 			dst[written] = x
@@ -837,7 +642,7 @@ func (e *Encoder) EncodeData(dst, src []byte, final bool) (consumed, written int
 
 		if x == '\r' {
 			if written >= len(dst) {
-				return consumed, written, false, ErrBufferTooSmall
+				return consumed, written, ErrBufferTooSmall
 			}
 
 			dst[written] = '\r'
@@ -848,15 +653,15 @@ func (e *Encoder) EncodeData(dst, src []byte, final bool) (consumed, written int
 		}
 
 		if x == '\n' {
-			return consumed, written, false, ErrInvalidSyntax
+			return consumed, written, ErrInvalidSyntax
 		}
 
 		if e.lineLen >= MaxDataLine-2 {
-			return consumed, written, false, ErrLimitExceeded
+			return consumed, written, ErrLimitExceeded
 		}
 
 		if written >= len(dst) {
-			return consumed, written, false, ErrBufferTooSmall
+			return consumed, written, ErrBufferTooSmall
 		}
 
 		dst[written] = x
@@ -866,16 +671,16 @@ func (e *Encoder) EncodeData(dst, src []byte, final bool) (consumed, written int
 	}
 
 	if !final {
-		return consumed, written, false, nil
+		return consumed, written, nil
 	}
 
 	if e.afterCR || e.inLine || e.prefixDot {
-		return consumed, written, false, ErrInvalidSyntax
+		return consumed, written, ErrInvalidSyntax
 	}
 
 	for e.termPos < 3 {
 		if written >= len(dst) {
-			return consumed, written, false, ErrBufferTooSmall
+			return consumed, written, ErrBufferTooSmall
 		}
 
 		switch e.termPos {
@@ -892,11 +697,11 @@ func (e *Encoder) EncodeData(dst, src []byte, final bool) (consumed, written int
 	}
 
 	e.done = true
-	return consumed, written, true, nil
+	return consumed, written, nil
 }
 
-// Reset prepares e for a new message and clears incremental DATA state
-// without changing the SMTPUTF8 setting.
+// Reset prepares e for a new message and clears incremental DATA and
+// completion state without changing the SMTPUTF8 setting.
 func (e *Encoder) Reset() {
 	*e = Encoder{smtpUTF8: e.smtpUTF8}
 }

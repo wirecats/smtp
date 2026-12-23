@@ -201,14 +201,14 @@ func TestDecoderRandomChunks(t *testing.T) {
 			src = msg[srcPos:end]
 		}
 
-		consumed, written, done, err := enc.EncodeData(tmp, src, final)
+		consumed, written, err := enc.EncodeData(tmp, src, final)
 		if err != nil {
 			t.Fatalf("Encode: %v", err)
 		}
 
 		srcPos += consumed
 		wire = append(wire, tmp[:written]...)
-		if done {
+		if final {
 			break
 		}
 	}

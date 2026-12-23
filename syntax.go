@@ -590,7 +590,7 @@ func (s *syntax) validateBDATArgumentBytes(arg []byte) error {
 
 // nextBodyLine returns the end of the current logical body line starting at pos
 // and the start of the next line. CR, LF, and CRLF all terminate a line.
-func (*syntax) nextBodyLine(body []byte, pos int) (lineEnd, next int) {
+func (*syntax) nextBodyLine(body []byte, pos int) (int, int) {
 	i := pos
 	for i < len(body) && body[i] != '\r' && body[i] != '\n' {
 		i++
@@ -600,7 +600,7 @@ func (*syntax) nextBodyLine(body []byte, pos int) (lineEnd, next int) {
 		return i, i
 	}
 
-	next = i + 1
+	next := i + 1
 	if body[i] == '\r' && next < len(body) && body[next] == '\n' {
 		next++
 	}

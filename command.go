@@ -2,7 +2,7 @@ package smtp
 
 // Recognized SMTP command words as byte slices ready for CommandLine.Verb.
 // Callers must treat them as read-only; internal parsing compares ASCII string
-// literals, while Client uses these slices when constructing outgoing commands.
+// literals rather than these variables.
 var (
 	CommandEHLO     = []byte("EHLO")
 	CommandHELO     = []byte("HELO")

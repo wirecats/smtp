@@ -218,12 +218,14 @@ func (d *Decoder) Reset() {
 }
 
 // DecodeData consumes wire DATA content from src, writing unstuffed message bytes
-// to dst. It returns exact consumed and written counts. The done result is
-// true when the terminating ".\r\n" line has been consumed; bytes after the
-// terminator remain in src and are never consumed.
+// to dst. It returns the number of source bytes consumed, the number of
+// destination bytes written, whether the terminating ".\r\n" line has been
+// consumed, and an error, in that order. The done result is true when the
+// terminating ".\r\n" line has been consumed; bytes after the terminator
+// remain in src and are never consumed.
 //
 // On ErrBufferTooSmall, partial progress reported by consumed and written is
-// The partial prefix is valid and the caller may retry with remaining slices. Consumed can include a
+// valid and the caller may retry with remaining slices. Consumed can include a
 // pending transparency dot whose output needs more dst space. Any non-empty
 // destination can make progress; a zero-length destination may return zero
 // progress until space is supplied.
@@ -232,7 +234,9 @@ func (d *Decoder) Reset() {
 // the decoded prefix of the stream before the offending input byte, the
 // offending byte is not consumed, and the stream must be discarded after
 // Reset.
-func (d *Decoder) DecodeData(dst, src []byte) (consumed, written int, done bool, err error) {
+func (d *Decoder) DecodeData(dst, src []byte) (int, int, bool, error) {
+	consumed, written := 0, 0
+
 	if d == nil {
 		return 0, 0, false, ErrInvalidArgument
 	}
@@ -389,8 +393,8 @@ func (d *Decoder) DecodeData(dst, src []byte) (consumed, written int, done bool,
 //
 // The command line must end with CRLF and must not exceed MaxCommandLine
 // octets. If src contains multiple commands, only the first is consumed and
-// The remainder is left untouched. The destination is reset before decoding and on every
-// error, so no stale views remain. On ErrIncomplete, ErrInvalidSyntax,
+// the remainder is left untouched. The destination is reset before decoding
+// and on every error, so no stale views remain. On ErrIncomplete, ErrInvalidSyntax,
 // ErrLimitExceeded, ErrUnsupported, or ErrDescriptorExhausted consumed is zero
 // and dst is reset. For ErrIncomplete the caller may append more bytes and
 // retry; other errors require new input.

@@ -198,14 +198,14 @@ func TestZeroAllocationsData(t *testing.T) {
 			src = msg[pos:end]
 		}
 
-		consumed, written, done, err := enc.EncodeData(tmp, src, final)
+		consumed, written, err := enc.EncodeData(tmp, src, final)
 		if err != nil {
 			t.Fatalf("setup Encode: %v", err)
 		}
 
 		pos += consumed
 		wire.Write(tmp[:written])
-		if done {
+		if final {
 			break
 		}
 	}
@@ -216,7 +216,6 @@ func TestZeroAllocationsData(t *testing.T) {
 	t.Run("encode fragmented", func(t *testing.T) {
 		var enc Encoder
 		var consumed, written int
-		var done bool
 		var err error
 
 		allocs := runAllocSeries(func() {
@@ -231,13 +230,13 @@ func TestZeroAllocationsData(t *testing.T) {
 					src = msg[srcPos:end]
 				}
 
-				consumed, written, done, err = enc.EncodeData(dst, src, final)
+				consumed, written, err = enc.EncodeData(dst, src, final)
 				if err != nil {
 					return
 				}
 
 				srcPos += consumed
-				if done {
+				if final {
 					break
 				}
 			}
@@ -247,7 +246,6 @@ func TestZeroAllocationsData(t *testing.T) {
 		}
 
 		allocInt = consumed + written
-		allocBool = done
 		errAllocSink = err
 	})
 
@@ -286,19 +284,17 @@ func TestZeroAllocationsData(t *testing.T) {
 	t.Run("encode insufficient capacity", func(t *testing.T) {
 		var enc Encoder
 		var consumed, written int
-		var done bool
 		var err error
 
 		allocs := runAllocSeries(func() {
 			enc.Reset()
-			consumed, written, done, err = enc.EncodeData(nil, msg, false)
+			consumed, written, err = enc.EncodeData(nil, msg, false)
 		})
 		if allocs != 0 {
 			t.Fatalf("Encoder insufficient allocs = %v, want 0", allocs)
 		}
 
 		allocInt = consumed + written
-		allocBool = done
 		errAllocSink = err
 	})
 
@@ -306,19 +302,17 @@ func TestZeroAllocationsData(t *testing.T) {
 		bad := []byte("line\n")
 		var enc Encoder
 		var consumed, written int
-		var done bool
 		var err error
 
 		allocs := runAllocSeries(func() {
 			enc.Reset()
-			consumed, written, done, err = enc.EncodeData(dst, bad, true)
+			consumed, written, err = enc.EncodeData(dst, bad, true)
 		})
 		if allocs != 0 {
 			t.Fatalf("Encoder malformed allocs = %v, want 0", allocs)
 		}
 
 		allocInt = consumed + written
-		allocBool = done
 		errAllocSink = err
 	})
 
@@ -399,4 +393,46 @@ func TestZeroAllocationsMessageEncode(t *testing.T) {
 
 	allocInt = written
 	errAllocSink = err
+}
+
+func TestZeroAllocationsValidator(t *testing.T) {
+	validator := NewValidator()
+	msg := Message{
+		From:       "sender@example.com",
+		Recipients: []string{"one@example.com", "two@example.com"},
+		Subject:    "Test message",
+		Headers:    []Header{{Name: "X-Test", Value: "value"}},
+		Body:       []byte("Line 1\r\nLine 2\r\n"),
+	}
+
+	fixtures := []struct {
+		name     string
+		validate func() error
+	}{
+		{"message", func() error { return validator.ValidateMessage(&msg) }},
+		{"mailbox", func() error { return validator.ValidateMailbox("sender@example.com") }},
+		{"domain", func() error { return validator.ValidateDomain("example.com") }},
+		{"header name", func() error { return validator.ValidateHeaderName("X-Test") }},
+		{"header value", func() error { return validator.ValidateHeaderValue("value") }},
+		{"address literal", func() error { return validator.ValidateAddressLiteral("[127.0.0.1]") }},
+		{"command argument", func() error { return validator.ValidateCommandArgument("argument") }},
+		{"reply text", func() error { return validator.ValidateReplyText("reply text") }},
+		{"bdat argument", func() error { return validator.ValidateBDATArgument("10 LAST") }},
+		{"reply code", func() error { return validator.ValidateReplyCode(250) }},
+		{"malformed mailbox", func() error { return validator.ValidateMailbox("bad") }},
+	}
+
+	for _, fx := range fixtures {
+		t.Run(fx.name, func(t *testing.T) {
+			var err error
+			allocs := runAllocSeries(func() {
+				err = fx.validate()
+			})
+			if allocs != 0 {
+				t.Fatalf("Validator allocs = %v, want 0", allocs)
+			}
+
+			errAllocSink = err
+		})
+	}
 }

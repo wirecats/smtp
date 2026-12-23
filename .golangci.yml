@@ -83,7 +83,6 @@ linters:
         - name: import-alias-naming
         - name: redundant-import-alias
         - name: confusing-naming
-        - name: confusing-results
 
         # Error conventions.
         - name: error-naming
@@ -124,6 +123,8 @@ linters:
         - diagnostic
         - performance
         - style
+      disabled-checks:
+        - unnamedResult
 
     errorlint:
       errorf: true

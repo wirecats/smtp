@@ -33,9 +33,9 @@ func TestEncoder(t *testing.T) {
 				dst[i] = 0xee
 			}
 
-			consumed, written, done, err := enc.EncodeData(dst, []byte(tt.input), true)
-			if err != nil || !done || consumed != len(tt.input) {
-				t.Fatalf("got (%d, %d, %v, %v)", consumed, written, done, err)
+			consumed, written, err := enc.EncodeData(dst, []byte(tt.input), true)
+			if err != nil || consumed != len(tt.input) {
+				t.Fatalf("got (%d, %d, %v)", consumed, written, err)
 			}
 
 			if string(dst[:written]) != tt.want {
@@ -49,10 +49,20 @@ func TestEncoder(t *testing.T) {
 			}
 
 			var c, w int
-			var d bool
-			c, w, d, err = enc.EncodeData(dst, []byte("ignored"), true)
-			if err != nil || !d || c != 0 || w != 0 {
-				t.Fatalf("after done: (%d, %d, %v, %v)", c, w, d, err)
+			c, w, err = enc.EncodeData(dst, []byte("ignored"), true)
+			if !errors.Is(err, ErrDataComplete) || c != 0 || w != 0 {
+				t.Fatalf("after done: (%d, %d, %v), want (0, 0, ErrDataComplete)", c, w, err)
+			}
+
+			c, w, err = enc.EncodeData(nil, nil, false)
+			if !errors.Is(err, ErrDataComplete) || c != 0 || w != 0 {
+				t.Fatalf("empty call after done: (%d, %d, %v), want (0, 0, ErrDataComplete)", c, w, err)
+			}
+
+			enc.Reset()
+			c, w, err = enc.EncodeData(dst, []byte("reset\r\n"), true)
+			if err != nil || c != len("reset\r\n") || string(dst[:w]) != "reset\r\n.\r\n" {
+				t.Fatalf("after Reset: (%d, %d, %q, %v)", c, w, dst[:w], err)
 			}
 		})
 	}
@@ -77,16 +87,15 @@ func TestEncoderSplitAtEveryPoint(t *testing.T) {
 		for split := 0; split <= len(msg); split++ {
 			var enc Encoder
 			dst := make([]byte, len(want.Bytes())+4)
-			n1, w1, _, err := enc.EncodeData(dst, []byte(msg[:split]), false)
+			n1, w1, err := enc.EncodeData(dst, []byte(msg[:split]), false)
 			if err != nil || n1 != split {
 				t.Fatalf("msg %q split %d first: (%d, %d, %v)", msg, split, n1, w1, err)
 			}
 
 			var n2, w2 int
-			var done bool
-			n2, w2, done, err = enc.EncodeData(dst[w1:], []byte(msg[split:]), true)
-			if err != nil || !done || n2 != len(msg)-split {
-				t.Fatalf("msg %q split %d second: (%d, %d, %v, %v)", msg, split, n2, w2, done, err)
+			n2, w2, err = enc.EncodeData(dst[w1:], []byte(msg[split:]), true)
+			if err != nil || n2 != len(msg)-split {
+				t.Fatalf("msg %q split %d second: (%d, %d, %v)", msg, split, n2, w2, err)
 			}
 
 			if got := string(dst[:w1+w2]); got != want.String() {
@@ -117,7 +126,7 @@ func TestEncoderFragmentedAndCapacity(t *testing.T) {
 			final = true
 		}
 
-		consumed, written, done, err := enc.EncodeData(output, chunk, final)
+		consumed, written, err := enc.EncodeData(output, chunk, final)
 		if err != nil && !errors.Is(err, ErrBufferTooSmall) {
 			t.Fatalf("Encode error = %v", err)
 		}
@@ -128,7 +137,7 @@ func TestEncoderFragmentedAndCapacity(t *testing.T) {
 			finalSent = true
 		}
 
-		if done {
+		if final && err == nil {
 			break
 		}
 	}
@@ -147,22 +156,88 @@ func TestEncoderFragmentedAndCapacity(t *testing.T) {
 	}
 }
 
+func TestEncoderOneByteDestination(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{"empty message", "", ".\r\n"},
+		{"leading dot", ".\r\n", "..\r\n.\r\n"},
+		{"split terminator", "hello\r\n", "hello\r\n.\r\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var enc Encoder
+			dst := make([]byte, 1)
+			wire := make([]byte, 0, len(tt.want))
+			srcPos := 0
+			for {
+				final := srcPos == len(tt.input)
+				var src []byte
+				if !final {
+					src = []byte(tt.input[srcPos:])
+				}
+
+				consumed, written, err := enc.EncodeData(dst, src, final)
+				if err != nil && !errors.Is(err, ErrBufferTooSmall) {
+					t.Fatalf("EncodeData = (%d, %d, %v)", consumed, written, err)
+				}
+
+				srcPos += consumed
+				wire = append(wire, dst[:written]...)
+				if final && err == nil {
+					break
+				}
+			}
+
+			if string(wire) != tt.want {
+				t.Fatalf("wire = %q, want %q", wire, tt.want)
+			}
+
+			if _, _, err := enc.EncodeData(dst, nil, true); !errors.Is(err, ErrDataComplete) {
+				t.Fatalf("post-completion err = %v, want ErrDataComplete", err)
+			}
+		})
+	}
+}
+
+func TestEncoderZeroDestination(t *testing.T) {
+	var enc Encoder
+	consumed, written, err := enc.EncodeData(nil, []byte("hello\r\n"), false)
+	if !errors.Is(err, ErrBufferTooSmall) || consumed != 0 || written != 0 {
+		t.Fatalf("content with nil dst = (%d, %d, %v), want (0, 0, ErrBufferTooSmall)", consumed, written, err)
+	}
+
+	consumed, written, err = enc.EncodeData(nil, nil, true)
+	if !errors.Is(err, ErrBufferTooSmall) || consumed != 0 || written != 0 {
+		t.Fatalf("terminator with nil dst = (%d, %d, %v), want (0, 0, ErrBufferTooSmall)", consumed, written, err)
+	}
+
+	enc.Reset()
+	consumed, written, err = enc.EncodeData(nil, []byte("\n"), false)
+	if !errors.Is(err, ErrInvalidSyntax) || consumed != 0 || written != 0 {
+		t.Fatalf("malformed with nil dst = (%d, %d, %v), want (0, 0, ErrInvalidSyntax)", consumed, written, err)
+	}
+}
+
 func TestEncoderCRLFSplitAcrossChunks(t *testing.T) {
 	var enc Encoder
 	dst := make([]byte, 32)
-	consumed, written, done, err := enc.EncodeData(dst, []byte("abc\r"), false)
-	if err != nil || done || consumed != 4 || written != 4 || string(dst[:written]) != "abc\r" {
-		t.Fatalf("first chunk: (%d, %d, %v, %v, %q)", consumed, written, done, err, dst[:written])
+	consumed, written, err := enc.EncodeData(dst, []byte("abc\r"), false)
+	if err != nil || consumed != 4 || written != 4 || string(dst[:written]) != "abc\r" {
+		t.Fatalf("first chunk: (%d, %d, %v, %q)", consumed, written, err, dst[:written])
 	}
 
-	consumed, written, done, err = enc.EncodeData(dst, []byte("\ndef\r"), false)
-	if err != nil || done || consumed != 5 || string(dst[:written]) != "\ndef\r" {
-		t.Fatalf("second chunk: (%d, %d, %v, %v, %q)", consumed, written, done, err, dst[:written])
+	consumed, written, err = enc.EncodeData(dst, []byte("\ndef\r"), false)
+	if err != nil || consumed != 5 || string(dst[:written]) != "\ndef\r" {
+		t.Fatalf("second chunk: (%d, %d, %v, %q)", consumed, written, err, dst[:written])
 	}
 
-	consumed, written, done, err = enc.EncodeData(dst, []byte("\n"), true)
-	if err != nil || !done || consumed != 1 || string(dst[:written]) != "\n.\r\n" {
-		t.Fatalf("final chunk: (%d, %d, %v, %v, %q)", consumed, written, done, err, dst[:written])
+	consumed, written, err = enc.EncodeData(dst, []byte("\n"), true)
+	if err != nil || consumed != 1 || string(dst[:written]) != "\n.\r\n" {
+		t.Fatalf("final chunk: (%d, %d, %v, %q)", consumed, written, err, dst[:written])
 	}
 }
 
@@ -186,7 +261,7 @@ func TestEncoderErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var enc Encoder
 			dst := make([]byte, 2048)
-			_, _, _, err := enc.EncodeData(dst, []byte(tt.input), tt.final)
+			_, _, err := enc.EncodeData(dst, []byte(tt.input), tt.final)
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tt.wantErr)
 			}
@@ -197,25 +272,25 @@ func TestEncoderErrors(t *testing.T) {
 	line := bytes.Repeat([]byte("a"), 998)
 	var enc Encoder
 	dst := make([]byte, 2048)
-	consumed, written, done, err := enc.EncodeData(dst, line, false)
-	if err != nil || consumed != len(line) || written != len(line) || done {
-		t.Fatalf("max line: (%d, %d, %v, %v)", consumed, written, done, err)
+	consumed, written, err := enc.EncodeData(dst, line, false)
+	if err != nil || consumed != len(line) || written != len(line) {
+		t.Fatalf("max line: (%d, %d, %v)", consumed, written, err)
 	}
 
-	consumed, written, done, err = enc.EncodeData(dst, []byte("\r\n"), true)
-	if err != nil || !done || consumed != 2 || written != 5 {
-		t.Fatalf("max line terminator: (%d, %d, %v, %v)", consumed, written, done, err)
+	consumed, written, err = enc.EncodeData(dst, []byte("\r\n"), true)
+	if err != nil || consumed != 2 || written != 5 {
+		t.Fatalf("max line terminator: (%d, %d, %v)", consumed, written, err)
 	}
 
 	dotLine := append([]byte("."), bytes.Repeat([]byte("a"), 997)...)
 	enc.Reset()
-	consumed, written, done, err = enc.EncodeData(make([]byte, 2048), dotLine, false)
-	if err != nil || done || consumed != len(dotLine) || written != len(dotLine)+1 {
-		t.Fatalf("max dot line: (%d, %d, %v, %v)", consumed, written, done, err)
+	consumed, written, err = enc.EncodeData(make([]byte, 2048), dotLine, false)
+	if err != nil || consumed != len(dotLine) || written != len(dotLine)+1 {
+		t.Fatalf("max dot line: (%d, %d, %v)", consumed, written, err)
 	}
 
 	var nilEnc *Encoder
-	_, _, _, err = nilEnc.EncodeData(nil, nil, false)
+	_, _, err = nilEnc.EncodeData(nil, nil, false)
 	if !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("nil encoder err = %v", err)
 	}

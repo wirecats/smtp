@@ -202,13 +202,13 @@ func FuzzDecodeData(f *testing.F) {
 
 		var enc Encoder
 		out := make([]byte, size)
-		c, w, d, e := enc.EncodeData(out, data, true)
+		c, w, e := enc.EncodeData(out, data, true)
 		if c < 0 || c > len(data) || w < 0 || w > len(out) {
 			t.Fatalf("encode counts out of bounds: c=%d w=%d", c, w)
 		}
 
-		if e == nil && d && c != len(data) {
-			t.Fatalf("encoder done with consumed %d of %d", c, len(data))
+		if e == nil && c != len(data) {
+			t.Fatalf("encoder complete with consumed %d of %d", c, len(data))
 		}
 	})
 }
@@ -355,14 +355,14 @@ func FuzzDataRoundTrip(f *testing.F) {
 				src = msg[srcPos:end]
 			}
 
-			consumed, written, done, err := enc.EncodeData(tmp, src, final)
+			consumed, written, err := enc.EncodeData(tmp, src, final)
 			if err != nil {
 				t.Fatalf("Encode: %v", err)
 			}
 
 			srcPos += consumed
 			wire = append(wire, tmp[:written]...)
-			if done {
+			if final {
 				break
 			}
 		}

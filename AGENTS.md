@@ -374,3 +374,10 @@ Before writing a manual byte search, check the standard `bytes` package. When se
 clearer and returns slices/indexes without allocating. Keep a specialized loop when it validates the input in the same
 pass, computes a length, or maintains state across reads/chunks. Verify hot-path changes for correctness, allocations
 over a whole series of calls, and speed on several characteristic input sizes.
+
+## 13. Never use named return parameters
+
+Never use named return parameters (named result values) in Go code in this repository. Use unnamed result types in
+function and method signatures, declare local variables explicitly, and return explicit expressions. Naked returns are
+prohibited. Do not introduce named results for convenience, documentation, deferred mutation, or any other reason.
+This rule concerns result parameters, not ordinary input parameters.

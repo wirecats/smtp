@@ -1,15 +1,12 @@
 package smtp
 
-import (
-	"errors"
-	"strconv"
-)
+import "errors"
 
 // Sentinel errors returned by the codecs. They are package-level values and
 // never constructed dynamically, so returning them does not allocate.
 var (
-	// ErrInvalidArgument reports a nil destination, command, or reply pointer,
-	// or an invalid CommandLine value.
+	// ErrInvalidArgument reports a nil destination or DTO pointer, a nil codec
+	// receiver on DATA operations, or an invalid CommandLine value.
 	ErrInvalidArgument = errors.New("smtp: invalid argument")
 
 	// ErrIncomplete reports that the input does not yet contain a complete
@@ -22,6 +19,10 @@ var (
 	// writes and can be retried with a larger buffer. Streaming DATA encoders
 	// and decoders may make partial progress reported by consumed/written.
 	ErrBufferTooSmall = errors.New("smtp: buffer too small")
+
+	// ErrDataComplete reports that EncodeData was called after the DATA
+	// terminator was fully emitted. Call Reset before encoding another stream.
+	ErrDataComplete = errors.New("smtp: data encoding already complete")
 
 	// ErrInvalidSyntax reports malformed wire syntax, including bad delimiters,
 	// invalid line endings, invalid codes, and CR/LF injection attempts.
@@ -36,46 +37,9 @@ var (
 	// consumed, and the operation can be retried with a larger descriptor slice.
 	ErrDescriptorExhausted = errors.New("smtp: descriptor capacity exhausted")
 
-	// ErrUnsupported reports extension semantics that are intentionally not
-	// implemented by this package, such as non-ASCII SMTPUTF8 envelope or reply
-	// text. Extension command words themselves are exposed as raw bytes in
+	// ErrUnsupported reports non-ASCII content without SMTPUTF8 validation
+	// enabled or unsupported UTF-8 content such as non-ASCII reply text.
+	// Extension command words themselves are exposed as raw bytes in
 	// CommandLine.Verb.
 	ErrUnsupported = errors.New("smtp: unsupported")
-
-	// ErrStartTLSUnavailable is returned by Client.StartTLS when the server did
-	// not advertise STARTTLS in the latest successful EHLO reply.
-	ErrStartTLSUnavailable = errors.New("smtp: STARTTLS unavailable")
-
-	// ErrDeliveryUnknown is returned (wrapped) by Client DATA/Message methods
-	// when the terminating dot was sent but the server's final reply was not
-	// received. The message may or may not have been accepted; retrying can
-	// create a duplicate.
-	ErrDeliveryUnknown = errors.New("smtp: delivery outcome unknown")
-
-	// ErrMessageTooLarge is returned by a server MessageHandler's data reader
-	// when the decoded message exceeds ServerConfig.MaxMessageSize. The server
-	// drains the remaining DATA stream and replies with 552.
-	ErrMessageTooLarge = errors.New("smtp: message too large")
 )
-
-// ReplyError is an SMTP reply failure. Client methods return it when a server
-// reply code is not the expected one. MessageHandler implementations may
-// return it from HandleMessage to reject a message with a specific 4xx or 5xx
-// reply code and text.
-type ReplyError struct {
-	Code int
-	Text string
-}
-
-// Error returns the reply code and optional text.
-func (e *ReplyError) Error() string {
-	if e == nil {
-		return "<nil>"
-	}
-
-	if e.Text == "" {
-		return "smtp: reply " + strconv.Itoa(e.Code)
-	}
-
-	return "smtp: reply " + strconv.Itoa(e.Code) + " " + e.Text
-}
